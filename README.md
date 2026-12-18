@@ -1,0 +1,110 @@
+# Warm Moon
+
+A dock for the Linux desktop, written in Rust, on its way to becoming a full
+shell.
+
+Warm Moon began as a faithful reimplementation of Plank's behaviour. It still
+reads Plank's GSettings schema (`net.launchpad.plank.dock.settings`), its
+`.dockitem` files and its `dock.theme` files, so an existing Plank setup keeps
+working unchanged.
+
+## Build and run
+
+```sh
+cargo build --release
+./target/release/warm-moon
+```
+
+Right-click the dock background for its menu and **Settings**.
+
+## Configuration
+
+`~/.config/warm-moon/config` (or `$XDG_CONFIG_HOME/warm-moon/config`) holds the
+settings Warm Moon adds on top of the Plank theme:
+
+- `opacity`, `gap`, `radius`, `edge_gap`, `color`
+- `bar_vertical_gap`, `bar_horizontal_gap`, `bar_height`, `bar_split`,
+  `bar_radius`, `bar_shadow`, `bar_reserve`, `bar_reserve_gap`
+- `hover_time`, `zoom_time`, `click_time`, `bounce_time`, `move_time`,
+  `glow_time`, `hide_time`, `fade_time`
+
+Most of these are also available live from **Settings**. The dock's size is
+Plank's own `icon-size`, so changing it in Warm Moon changes it for Plank too.
+
+## Features
+
+- A full-width top bar, starting with workspace indicators (hollow = inactive,
+  filled rose = current desktop). Click a dot to switch workspace; it presses
+  in, the filled blob flows over as a stretched droplet, and the dot blooms
+  back to size. The bar stays above ordinary windows but sits in the window
+  manager's dock layer, so a fullscreen video covers it.
+- Status glyphs on the right of the bar, copied from the eww bar: bluetooth,
+  volume, wifi and power, in the same colours and sizes. Hovering tints a glyph
+  and slides logout and reboot out of the power button; the volume glyph swaps
+  to a muted icon when the default audio sink is muted.
+- A native **Control Center** opened from the Wi-Fi, Bluetooth and volume
+  glyphs (and right-clicking the volume glyph), with no eww dependency. Quick
+  toggle tiles switch Wi-Fi, Bluetooth and mute; tabs open a Wi-Fi network list
+  (scan, connect to saved or new networks with an inline password field,
+  disconnect), a Bluetooth device list (scan, pair, connect, disconnect) and
+  sound controls (output volume slider, mute, default output and input device
+  selection). The panel matches the dock theme and the native calendar, and
+  closes on an outside click or Escape.
+- The bar can be either one full-width bar or three short bars (workspace dots,
+  clock and status glyphs), toggled live from the Bar page or with `bar_split`.
+  Each short bar is a separate rounded pill with its own shadow and clickable
+  input shape. Hovering the shutdown button expands the status pill leftwards as
+  logout and reboot slide out, so they appear inside the growing bar.
+- A clock in the middle of the bar, showing the date and time in the same
+  format, font and colour as the eww bar's clock (`date '+%d %b  %I:%M %p'`).
+  Clicking the clock opens Warm Moon's own calendar popover (native GTK, no
+  eww): it starts on the current month and day, can be navigated month by
+  month, and closes on an outside click.
+- Dock and bar sizes are settings, not constants. The dock's size is its icon
+  size, so icons, padding and zoom follow it; the bar's height scales its
+  workspace dots, status glyphs, clock text and the gaps between them, so the
+  bar keeps the same proportions whether it is 22 or 80 pixels tall.
+- Warm Moon draws the bar's rounded corners and its drop shadow itself, the
+  same way it draws the dock's. Its corner radius is a live setting on the Bar
+  page (and `bar_radius` in the config), and the shadow has a single on/off
+  switch (also `bar_shadow`). The bar window carries a rounded shape so the
+  compositor's background blur follows the corners.
+- Click to launch, focus or minimise; drag pinned icons to reorder them.
+- Zoom, hover, bounce and click animations with Plank theme timings.
+- Auto-hide and intelligent hiding, with a screen gap that keeps the reveal
+  trigger at the screen edge.
+- Transient items for running applications.
+- Settings window themed from the dock's own colours and opacity, with its
+  pages grouped under **Dock** and **Bar** in the sidebar. Right-click the bar
+  for a menu that opens either section, which is the way in when the dock is
+  hidden behind a window.
+- Rosé Pine Moon accents: rose glow for the focused app, pine for actions.
+
+## Compositor
+
+Warm Moon paints its own drop shadow for the dock and for the top bar, each in a
+separate window that sits behind it, so the shadow never picks up the
+compositor's background blur. The shadow falls on the right and bottom sides
+only, wrapping the rounded corners and fading out at each end, like a window
+shadow offset towards the bottom right. With picom, two rules are needed for
+that to work:
+
+```conf
+{
+  match = "name = 'Warm Moon shadow'";
+  blur-background = false;
+  shadow = false;
+},
+{
+  match = "class_g = 'Warm-moon'";
+  shadow = false;
+},
+```
+
+The second rule stops picom from drawing its own shadow around the dock: picom
+builds that shadow from the window shape, which has to include the bouncing
+icons, so it would flash a square shadow every time an icon jumps.
+
+## Licence
+
+GPL-3.0-or-later.

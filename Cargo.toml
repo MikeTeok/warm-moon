@@ -1,0 +1,25 @@
+[package]
+name = "warm-moon"
+version = "0.1.0"
+edition = "2021"
+description = "Warm Moon — a dock and shell for the Linux desktop (reads Plank's settings, items and themes)"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "warm-moon"
+path = "src/main.rs"
+
+[dependencies]
+gtk = "0.18"
+gdk = "0.18"
+gio = "0.18"
+glib = "0.18"
+gdk-pixbuf = "0.18"
+cairo-rs = { version = "0.18", features = ["png"] }
+pango = "0.18"
+pangocairo = "0.18"
+x11rb = "0.13"
+
+[profile.release]
+opt-level = 2
+lto = true
