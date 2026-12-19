@@ -26,8 +26,18 @@
 //! bar_reserve = true
 //! # Extra reserved space below the bar, in pixels
 //! bar_reserve_gap = 0
-//! # Dock background colour
-//! color = #191724
+//! # Overall theme colours, #rrggbb (Rose Pine Moon defaults when omitted)
+//! theme_base = #191724
+//! theme_panel = #272533
+//! theme_border = #575279
+//! theme_text = #e0def4
+//! theme_muted = #908caa
+//! theme_iris = #c4a7e7
+//! theme_pine = #3e8fb0
+//! theme_gold = #f6c177
+//! theme_love = #eb6f92
+//! theme_foam = #9ccfd8
+//! theme_rose = #ea9a97
 //! # Animation durations, in milliseconds
 //! hover_time = 150
 //! zoom_time = 200
@@ -40,6 +50,7 @@
 //! ```
 //! `WARM_MOON_OPACITY` overrides the file's opacity.
 
+use crate::theme::{Palette, PaletteKey, Rgba};
 use std::path::PathBuf;
 
 pub struct Config {
@@ -69,8 +80,8 @@ pub struct Config {
     pub bar_reserve: Option<bool>,
     /// Extra reserved space below the bar, in pixels.
     pub bar_reserve_gap: Option<f64>,
-    /// Dock background colour as `#rrggbb`.
-    pub color: Option<String>,
+    /// Overall shell palette edited from the Theme settings page.
+    pub palette: Palette,
     /// Hover-lighten duration in ms.
     pub hover_time: Option<f64>,
     /// Zoom (spread) duration in ms.
@@ -104,7 +115,7 @@ impl Default for Config {
             bar_shadow: None,
             bar_reserve: None,
             bar_reserve_gap: None,
-            color: None,
+            palette: Palette::default(),
             hover_time: None,
             zoom_time: None,
             click_time: None,
@@ -120,6 +131,8 @@ impl Default for Config {
 impl Config {
     pub fn load() -> Self {
         let mut config = Self::default();
+        let mut legacy_color: Option<String> = None;
+        let mut base_from_theme = false;
 
         if let Ok(text) = std::fs::read_to_string(config_path()) {
             for line in text.lines() {
@@ -194,7 +207,64 @@ impl Config {
                     }
                     "color" => {
                         if !value.is_empty() {
-                            config.color = Some(value.to_string());
+                            legacy_color = Some(value.to_string());
+                        }
+                    }
+                    // Overall palette colours.
+                    "theme_base" => {
+                        if let Some(c) = Rgba::from_hex(value) {
+                            config.palette.base = c;
+                            base_from_theme = true;
+                        }
+                    }
+                    "theme_panel" => {
+                        if let Some(c) = Rgba::from_hex(value) {
+                            config.palette.panel = c;
+                        }
+                    }
+                    "theme_border" => {
+                        if let Some(c) = Rgba::from_hex(value) {
+                            config.palette.border = c;
+                        }
+                    }
+                    "theme_text" => {
+                        if let Some(c) = Rgba::from_hex(value) {
+                            config.palette.text = c;
+                        }
+                    }
+                    "theme_muted" => {
+                        if let Some(c) = Rgba::from_hex(value) {
+                            config.palette.muted = c;
+                        }
+                    }
+                    "theme_iris" => {
+                        if let Some(c) = Rgba::from_hex(value) {
+                            config.palette.iris = c;
+                        }
+                    }
+                    "theme_pine" => {
+                        if let Some(c) = Rgba::from_hex(value) {
+                            config.palette.pine = c;
+                        }
+                    }
+                    "theme_gold" => {
+                        if let Some(c) = Rgba::from_hex(value) {
+                            config.palette.gold = c;
+                        }
+                    }
+                    "theme_love" => {
+                        if let Some(c) = Rgba::from_hex(value) {
+                            config.palette.love = c;
+                        }
+                    }
+                    "theme_foam" => {
+                        if let Some(c) = Rgba::from_hex(value) {
+                            config.palette.foam = c;
+                        }
+                    }
+                    "theme_rose" => {
+                        if let Some(c) = Rgba::from_hex(value) {
+                            config.palette.rose = c;
                         }
                     }
                     "hover_time" => config.hover_time = millis(value),
@@ -207,6 +277,14 @@ impl Config {
                     "fade_time" => config.fade_time = millis(value),
                     _ => {}
                 }
+            }
+        }
+
+        // Older configs used a single dock background colour; keep honouring
+        // it as the base colour unless the overall theme sets its own base.
+        if !base_from_theme {
+            if let Some(base) = legacy_color.as_deref().and_then(Rgba::from_hex) {
+                config.palette.base = base;
             }
         }
 
@@ -270,9 +348,14 @@ impl Config {
             text.push_str("# Extra reserved space below the bar, in pixels.\n");
             text.push_str(&format!("bar_reserve_gap = {:.0}\n", gap));
         }
-        if let Some(color) = &self.color {
-            text.push_str("# Dock background colour, #rrggbb.\n");
-            text.push_str(&format!("color = {color}\n"));
+        text.push_str("# Overall theme colours, #rrggbb.\n");
+        text.push_str("# Defaults are Rose Pine Moon; reset them from Settings > Theme.\n");
+        for key in PaletteKey::ALL {
+            text.push_str(&format!(
+                "{} = {}\n",
+                key.config_key(),
+                self.palette.get(key).to_hex()
+            ));
         }
         let durations = [
             ("hover_time", self.hover_time, "Hover-lighten duration, milliseconds."),
@@ -302,20 +385,6 @@ impl Config {
         }
     }
 
-    /// The configured dock colour as linear RGB components in 0..1.
-    pub fn color_rgb(&self) -> Option<(f64, f64, f64)> {
-        let value = self.color.as_deref()?.trim();
-        let hex = value.strip_prefix('#').unwrap_or(value);
-        if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return None;
-        }
-        let channel = |start: usize| {
-            u8::from_str_radix(&hex[start..start + 2], 16)
-                .ok()
-                .map(|v| v as f64 / 255.0)
-        };
-        Some((channel(0)?, channel(2)?, channel(4)?))
-    }
 }
 
 /// Parses a millisecond duration, clamped to a sane range.

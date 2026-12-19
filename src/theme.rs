@@ -4,7 +4,7 @@
 use gtk::glib;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgba {
     pub r: f64,
     pub g: f64,
@@ -13,8 +13,33 @@ pub struct Rgba {
 }
 
 impl Rgba {
-    const fn rgb(r: f64, g: f64, b: f64) -> Self {
+    pub const fn rgb(r: f64, g: f64, b: f64) -> Self {
         Self { r, g, b, a: 1.0 }
+    }
+
+    /// Parses a `#rrggbb` colour as opaque RGB.
+    pub fn from_hex(s: &str) -> Option<Self> {
+        let value = s.trim();
+        let hex = value.strip_prefix('#').unwrap_or(value);
+        if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let channel = |start: usize| {
+            u8::from_str_radix(&hex[start..start + 2], 16)
+                .ok()
+                .map(|v| f64::from(v) / 255.0)
+        };
+        Some(Self::rgb(channel(0)?, channel(2)?, channel(4)?))
+    }
+
+    pub fn to_hex(&self) -> String {
+        let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            byte(self.r),
+            byte(self.g),
+            byte(self.b)
+        )
     }
 
     fn parse(s: &str) -> Option<Self> {
@@ -38,6 +63,124 @@ impl Rgba {
     }
 }
 
+/// Every editable colour Warm Moon paints. The defaults are Rosé Pine Moon
+/// (with the deep base the shell already shipped with).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    pub base: Rgba,
+    pub panel: Rgba,
+    pub border: Rgba,
+    pub text: Rgba,
+    pub muted: Rgba,
+    pub iris: Rgba,
+    pub pine: Rgba,
+    pub gold: Rgba,
+    pub love: Rgba,
+    pub foam: Rgba,
+    pub rose: Rgba,
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self {
+            base: Rgba::rgb(0x19 as f64 / 255.0, 0x17 as f64 / 255.0, 0x24 as f64 / 255.0),
+            panel: Rgba::rgb(0x27 as f64 / 255.0, 0x25 as f64 / 255.0, 0x33 as f64 / 255.0),
+            border: Rgba::rgb(0x57 as f64 / 255.0, 0x52 as f64 / 255.0, 0x79 as f64 / 255.0),
+            text: Rgba::rgb(0xe0 as f64 / 255.0, 0xde as f64 / 255.0, 0xf4 as f64 / 255.0),
+            muted: Rgba::rgb(0x90 as f64 / 255.0, 0x8c as f64 / 255.0, 0xaa as f64 / 255.0),
+            iris: Rgba::rgb(0xc4 as f64 / 255.0, 0xa7 as f64 / 255.0, 0xe7 as f64 / 255.0),
+            pine: Rgba::rgb(0x3e as f64 / 255.0, 0x8f as f64 / 255.0, 0xb0 as f64 / 255.0),
+            gold: Rgba::rgb(0xf6 as f64 / 255.0, 0xc1 as f64 / 255.0, 0x77 as f64 / 255.0),
+            love: Rgba::rgb(0xeb as f64 / 255.0, 0x6f as f64 / 255.0, 0x92 as f64 / 255.0),
+            foam: Rgba::rgb(0x9c as f64 / 255.0, 0xcf as f64 / 255.0, 0xd8 as f64 / 255.0),
+            rose: Rgba::rgb(0xea as f64 / 255.0, 0x9a as f64 / 255.0, 0x97 as f64 / 255.0),
+        }
+    }
+}
+
+/// Identifies one palette entry for persistence and the colour editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteKey {
+    Base,
+    Panel,
+    Border,
+    Text,
+    Muted,
+    Iris,
+    Pine,
+    Gold,
+    Love,
+    Foam,
+    Rose,
+}
+
+impl PaletteKey {
+    pub const ALL: [PaletteKey; 11] = [
+        PaletteKey::Base,
+        PaletteKey::Panel,
+        PaletteKey::Border,
+        PaletteKey::Text,
+        PaletteKey::Muted,
+        PaletteKey::Iris,
+        PaletteKey::Pine,
+        PaletteKey::Gold,
+        PaletteKey::Love,
+        PaletteKey::Foam,
+        PaletteKey::Rose,
+    ];
+
+    /// Config file key for this colour.
+    pub fn config_key(self) -> &'static str {
+        match self {
+            PaletteKey::Base => "theme_base",
+            PaletteKey::Panel => "theme_panel",
+            PaletteKey::Border => "theme_border",
+            PaletteKey::Text => "theme_text",
+            PaletteKey::Muted => "theme_muted",
+            PaletteKey::Iris => "theme_iris",
+            PaletteKey::Pine => "theme_pine",
+            PaletteKey::Gold => "theme_gold",
+            PaletteKey::Love => "theme_love",
+            PaletteKey::Foam => "theme_foam",
+            PaletteKey::Rose => "theme_rose",
+        }
+    }
+}
+
+impl Palette {
+    pub fn get(&self, key: PaletteKey) -> Rgba {
+        match key {
+            PaletteKey::Base => self.base,
+            PaletteKey::Panel => self.panel,
+            PaletteKey::Border => self.border,
+            PaletteKey::Text => self.text,
+            PaletteKey::Muted => self.muted,
+            PaletteKey::Iris => self.iris,
+            PaletteKey::Pine => self.pine,
+            PaletteKey::Gold => self.gold,
+            PaletteKey::Love => self.love,
+            PaletteKey::Foam => self.foam,
+            PaletteKey::Rose => self.rose,
+        }
+    }
+
+    pub fn set(&mut self, key: PaletteKey, color: Rgba) {
+        match key {
+            PaletteKey::Base => self.base = color,
+            PaletteKey::Panel => self.panel = color,
+            PaletteKey::Border => self.border = color,
+            PaletteKey::Text => self.text = color,
+            PaletteKey::Muted => self.muted = color,
+            PaletteKey::Iris => self.iris = color,
+            PaletteKey::Pine => self.pine = color,
+            PaletteKey::Gold => self.gold = color,
+            PaletteKey::Love => self.love = color,
+            PaletteKey::Foam => self.foam = color,
+            PaletteKey::Rose => self.rose = color,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DockTheme {
     pub top_roundness: i32,
@@ -47,6 +190,8 @@ pub struct DockTheme {
     pub fill_start: Rgba,
     pub fill_end: Rgba,
     pub inner_stroke: Rgba,
+    /// Overall shell colours loaded from Warm Moon's config.
+    pub palette: Palette,
 
     pub horiz_padding: f64,
     pub top_padding: f64,
@@ -86,6 +231,7 @@ impl Default for DockTheme {
             fill_start: Rgba::rgb(41.0 / 255.0, 41.0 / 255.0, 41.0 / 255.0),
             fill_end: Rgba::rgb(80.0 / 255.0, 80.0 / 255.0, 80.0 / 255.0),
             inner_stroke: Rgba::rgb(1.0, 1.0, 1.0),
+            palette: Palette::default(),
             horiz_padding: 0.0,
             top_padding: -11.0,
             bottom_padding: 2.5,

@@ -22,7 +22,10 @@ Right-click the dock background for its menu and **Settings**.
 `~/.config/warm-moon/config` (or `$XDG_CONFIG_HOME/warm-moon/config`) holds the
 settings Warm Moon adds on top of the Plank theme:
 
-- `opacity`, `gap`, `radius`, `edge_gap`, `color`
+- `opacity`, `gap`, `radius`, `edge_gap`
+- Overall theme colours: `theme_base`, `theme_panel`, `theme_border`,
+  `theme_text`, `theme_muted`, `theme_iris`, `theme_pine`, `theme_gold`,
+  `theme_love`, `theme_foam`, `theme_rose`
 - `bar_vertical_gap`, `bar_horizontal_gap`, `bar_height`, `bar_split`,
   `bar_radius`, `bar_shadow`, `bar_reserve`, `bar_reserve_gap`
 - `hover_time`, `zoom_time`, `click_time`, `bounce_time`, `move_time`,
@@ -30,6 +33,9 @@ settings Warm Moon adds on top of the Plank theme:
 
 Most of these are also available live from **Settings**. The dock's size is
 Plank's own `icon-size`, so changing it in Warm Moon changes it for Plank too.
+Theme colours default to the Rose Pine Moon palette, can all be edited live on
+the **Theme** page and reset there in one click. An older `color` entry is
+still read as the base colour when no `theme_base` is set.
 
 ## Features
 
@@ -74,10 +80,14 @@ Plank's own `icon-size`, so changing it in Warm Moon changes it for Plank too.
 - Auto-hide and intelligent hiding, with a screen gap that keeps the reveal
   trigger at the screen edge.
 - Transient items for running applications.
-- Settings window themed from the dock's own colours and opacity, with its
-  pages grouped under **Dock** and **Bar** in the sidebar. Right-click the bar
-  for a menu that opens either section, which is the way in when the dock is
-  hidden behind a window.
+- Settings window painted as one flat surface at the dock's own base colour
+  and opacity, with no stacked panel or row backgrounds, and its pages grouped
+  under **Dock**, **Bar** and **Shell** in the sidebar. The **Theme** page
+  edits every colour the shell paints (background, panel, border, text, muted
+  text and the Iris, Pine, Gold, Love, Foam and Rose accents) live across the
+  dock, bar, calendar and control center, with a reset to Rose Pine Moon.
+  Right-click the bar for a menu that opens **Dock** or **Bar** settings,
+  which is the way in when the dock is hidden behind a window.
 - Rosé Pine Moon accents: rose glow for the focused app, pine for actions.
 
 ## Compositor

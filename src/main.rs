@@ -20,6 +20,7 @@ mod launcher;
 mod prefs;
 mod render;
 mod settings;
+mod shape;
 mod theme;
 mod window;
 mod x11wm;

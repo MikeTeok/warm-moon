@@ -17,8 +17,8 @@ use gtk::prelude::*;
 use crate::anim;
 use crate::config::Config;
 use crate::prefs::DockPreferences;
-use crate::render::{self, ROSE};
-use crate::theme::{DockTheme, Rgba};
+use crate::render;
+use crate::theme::{DockTheme, Palette, Rgba};
 use crate::window::effective_theme;
 use crate::x11wm::WindowManager;
 
@@ -58,53 +58,6 @@ const GOO_LEAD: f64 = 0.66;
 const GOO_TAIL_START: f64 = 0.34;
 /// Fallback workspace count when the window manager does not report one.
 const DEFAULT_WORKSPACES: u32 = 4;
-/// Colour of the clock, Rosé Pine Moon's "text" - the same colour the eww bar
-/// gives its clock.
-const CLOCK_TEXT: Rgba = Rgba {
-    r: 0xe0 as f64 / 255.0,
-    g: 0xde as f64 / 255.0,
-    b: 0xf4 as f64 / 255.0,
-    a: 1.0,
-};
-/// Rosé Pine Moon accents, the colours the eww bar uses for its status glyphs.
-const PINE: Rgba = Rgba {
-    r: 0x3e as f64 / 255.0,
-    g: 0x8f as f64 / 255.0,
-    b: 0xb0 as f64 / 255.0,
-    a: 1.0,
-};
-const GOLD: Rgba = Rgba {
-    r: 0xf6 as f64 / 255.0,
-    g: 0xc1 as f64 / 255.0,
-    b: 0x77 as f64 / 255.0,
-    a: 1.0,
-};
-const LOVE: Rgba = Rgba {
-    r: 0xeb as f64 / 255.0,
-    g: 0x6f as f64 / 255.0,
-    b: 0x92 as f64 / 255.0,
-    a: 1.0,
-};
-const FOAM: Rgba = Rgba {
-    r: 0x9c as f64 / 255.0,
-    g: 0xcf as f64 / 255.0,
-    b: 0xd8 as f64 / 255.0,
-    a: 1.0,
-};
-const IRIS: Rgba = Rgba {
-    r: 0xc4 as f64 / 255.0,
-    g: 0xa7 as f64 / 255.0,
-    b: 0xe7 as f64 / 255.0,
-    a: 1.0,
-};
-/// Hover tint, eww's `$subtle`.
-const SUBTLE: Rgba = Rgba {
-    r: 0x90 as f64 / 255.0,
-    g: 0x8c as f64 / 255.0,
-    b: 0xaa as f64 / 255.0,
-    a: 1.0,
-};
-
 // Nerd Font glyphs, copied from the eww bar's widgets and its wifi script.
 const GLYPH_BLUETOOTH: &str = "\u{f00af}";
 const GLYPH_VOLUME: &str = "\u{f057e}";
@@ -191,6 +144,8 @@ struct BarView {
     /// Live content state, needed to measure the short bars when shaping the
     /// window.
     shared: Shared,
+    /// Live theme palette and geometry, shared with the draw handler.
+    theme: Rc<RefCell<DockTheme>>,
 }
 
 /// Workspace state shared between the bar, its draw handler and the desktop
@@ -218,6 +173,8 @@ struct Shared {
     side: Rc<RefCell<Vec<SideRect>>>,
     /// Glyph under the pointer, if any.
     hover: Rc<Cell<Option<Side>>>,
+    /// Workspace dot under the pointer, if any.
+    dot_hover: Rc<Cell<Option<u32>>>,
     /// Wifi glyph, polled off the main loop because `nmcli` is slow.
     wifi: Rc<Cell<&'static str>>,
     /// Whether the mixer is muted, which swaps the volume glyph.
@@ -269,6 +226,7 @@ impl Shared {
             font: Rc::new(font),
             side: Rc::new(RefCell::new(Vec::new())),
             hover: Rc::new(Cell::new(None)),
+            dot_hover: Rc::new(Cell::new(None)),
             wifi: Rc::new(Cell::new(GLYPH_WIFI_UNKNOWN)),
             muted: Rc::new(Cell::new(mixer_muted())),
             reveal_from: Rc::new(Cell::new(0.0)),
@@ -372,6 +330,19 @@ pub fn set_opacity(opacity: f64) {
         let view = slot.borrow().as_ref().and_then(Weak::upgrade);
         if let Some(view) = view {
             view.opacity.set(opacity.clamp(0.0, 1.0));
+            view.area.queue_draw();
+            view.shadow_area.queue_draw();
+        }
+    });
+}
+
+/// Replaces the bar's theme after a palette edit, redrawing the bar with the
+/// new colours. A no-op before the bar exists.
+pub fn refresh_theme(theme: &DockTheme) {
+    CURRENT_BAR.with(|slot| {
+        let view = slot.borrow().as_ref().and_then(Weak::upgrade);
+        if let Some(view) = view {
+            *view.theme.borrow_mut() = theme.clone();
             view.area.queue_draw();
             view.shadow_area.queue_draw();
         }
@@ -500,7 +471,7 @@ pub fn set_height(height: i32) {
 impl Bar {
     pub fn new(wm: Option<Rc<WindowManager>>) -> Option<Self> {
         let config = Config::load();
-        let theme = bar_theme();
+        let theme = Rc::new(RefCell::new(bar_theme()));
         let opacity = Rc::new(Cell::new(config.opacity));
         let reserve = config.bar_reserve.unwrap_or(true);
         let reserve_gap = config.bar_reserve_gap.unwrap_or(0.0).round().max(0.0) as i32;
@@ -642,6 +613,7 @@ impl Bar {
             let radius = radius.clone();
             let split = split.clone();
             area.connect_draw(move |area, cr| {
+                let theme = theme.borrow();
                 draw(
                     cr,
                     f64::from(area.allocated_width()),
@@ -765,20 +737,32 @@ impl Bar {
             });
         }
 
-        // Hovering the glyphs tints them, and hovering the power button slides
-        // logout and reboot out to its left, as eww's revealer does.
+        // Hovering the glyphs tints them, hovering the power button slides
+        // logout and reboot out to its left, as eww's revealer does, and
+        // hovering a workspace dot turns that dot gold.
         {
             let hover_shared = shared.clone();
             let redraw = area.clone();
-            area.connect_motion_notify_event(move |_area, event| {
+            area.connect_motion_notify_event(move |area, event| {
                 let (x, _y) = event.position();
                 let item = side_at(&hover_shared, x);
+                let scale =
+                    f64::from(area.allocated_height()) / f64::from(DEFAULT_HEIGHT);
+                let dot = dot_at(x, scale, hover_shared.count.get());
+                let mut changed = false;
                 if hover_shared.hover.get() != item {
                     hover_shared.hover.set(item);
                     hover_shared.set_reveal(matches!(
                         item,
                         Some(Side::Power | Side::Logout | Side::Reboot)
                     ));
+                    changed = true;
+                }
+                if hover_shared.dot_hover.get() != dot {
+                    hover_shared.dot_hover.set(dot);
+                    changed = true;
+                }
+                if changed {
                     redraw.queue_draw();
                 }
                 glib::Propagation::Proceed
@@ -787,9 +771,17 @@ impl Bar {
             let leave_shared = shared.clone();
             let redraw = area.clone();
             area.connect_leave_notify_event(move |_area, _event| {
+                let mut changed = false;
                 if leave_shared.hover.get().is_some() {
                     leave_shared.hover.set(None);
                     leave_shared.set_reveal(false);
+                    changed = true;
+                }
+                if leave_shared.dot_hover.get().is_some() {
+                    leave_shared.dot_hover.set(None);
+                    changed = true;
+                }
+                if changed {
                     redraw.queue_draw();
                 }
                 glib::Propagation::Proceed
@@ -813,6 +805,7 @@ impl Bar {
             shadow,
             split,
             shared: shared.clone(),
+            theme: theme.clone(),
         });
 
         // The wifi glyph comes from `nmcli`, which is slow enough to stutter a
@@ -1165,7 +1158,7 @@ fn split_layout_measured(
 fn pill_shape_region(x: f64, width: f64, height: f64, radius: f64) -> gtk::cairo::Region {
     use gtk::cairo::{RectangleInt, Region};
 
-    const CORNER_FRINGE: f64 = 1.5;
+    const CORNER_FRINGE: f64 = 1.0;
 
     let w = width.max(1.0);
     let h = height.max(1.0);
@@ -1266,7 +1259,7 @@ fn draw(
         let layout = split_layout(cr, width, height, &shared.font, shared);
 
         begin_pill(cr, layout.left.x, layout.left.w, height, radius, theme, alpha);
-        draw_workspaces(cr, height, shared, scale);
+        draw_workspaces(cr, height, shared, scale, &theme.palette);
         cr.restore().ok();
 
         begin_pill(
@@ -1286,6 +1279,7 @@ fn draw(
             &shared.font,
             &shared.clock.borrow(),
             scale,
+            &theme.palette,
         );
         // The whole middle short bar is the date button.
         shared.clock_rect.set(Some((
@@ -1313,6 +1307,7 @@ fn draw(
             &shared.font,
             shared,
             scale,
+            &theme.palette,
         );
         cr.restore().ok();
         return;
@@ -1322,7 +1317,7 @@ fn draw(
     // rounded window shape and the shadow's arc radius. Everything is clipped
     // to the rounded rectangle so dots, glyphs and the fill never poke past it.
     begin_pill(cr, 0.0, width, height, radius, theme, alpha);
-    draw_workspaces(cr, height, shared, scale);
+    draw_workspaces(cr, height, shared, scale, &theme.palette);
     let clock_rect = draw_clock(
         cr,
         0.0,
@@ -1331,6 +1326,7 @@ fn draw(
         &shared.font,
         &shared.clock.borrow(),
         scale,
+        &theme.palette,
     );
     // In one long bar only the date itself is a button; a little horizontal
     // padding makes it forgiving to hit.
@@ -1342,7 +1338,7 @@ fn draw(
             height,
         )
     }));
-    draw_side(cr, 0.0, width, height, &shared.font, shared, scale);
+    draw_side(cr, 0.0, width, height, &shared.font, shared, scale, &theme.palette);
     cr.restore().ok();
 }
 
@@ -1373,10 +1369,43 @@ fn begin_pill(
     cr.paint().ok();
 }
 
+/// Outer halo around a hovered workspace dot: clipped to the annulus outside
+/// the dot's ring, so the inside stays untouched.
+fn draw_dot_glow(
+    cr: &cairo::Context,
+    cx: f64,
+    cy: f64,
+    hole: f64,
+    scale: f64,
+    color: Rgba,
+) {
+    let hole = hole.max(0.5);
+    let outer = hole + 6.5 * scale;
+    let gradient = cairo::RadialGradient::new(cx, cy, hole, cx, cy, outer);
+    gradient.add_color_stop_rgba(0.0, color.r, color.g, color.b, 0.38 * color.a);
+    gradient.add_color_stop_rgba(0.45, color.r, color.g, color.b, 0.13 * color.a);
+    gradient.add_color_stop_rgba(1.0, color.r, color.g, color.b, 0.0);
+    cr.save().ok();
+    cr.new_path();
+    cr.arc(cx, cy, outer, 0.0, std::f64::consts::TAU);
+    cr.new_sub_path();
+    cr.arc_negative(cx, cy, hole, std::f64::consts::TAU, 0.0);
+    cr.set_fill_rule(cairo::FillRule::EvenOdd);
+    cr.set_source(&gradient).ok();
+    cr.fill().ok();
+    cr.restore().ok();
+}
+
 /// Workspace dots: hollow rings for every desktop, with one filled rose blob
 /// that flows to the active one. Everything scales with the bar's height so a
 /// taller bar keeps the same proportions.
-fn draw_workspaces(cr: &cairo::Context, height: f64, shared: &Shared, scale: f64) {
+fn draw_workspaces(
+    cr: &cairo::Context,
+    height: f64,
+    shared: &Shared,
+    scale: f64,
+    palette: &Palette,
+) {
     let count = shared.count.get().clamp(1, 16) as usize;
     let cy = height / 2.0;
 
@@ -1415,6 +1444,11 @@ fn draw_workspaces(cr: &cairo::Context, height: f64, shared: &Shared, scale: f64
     let stride = (DOT_RADIUS * 2.0 + DOT_GAP) * scale;
     let head_units = (head_x - (DOT_PAD + DOT_RADIUS) * scale) / stride;
     let active = (shared.current.get() as usize).min(count - 1);
+    let hovered = shared
+        .dot_hover
+        .get()
+        .map(|i| i as usize)
+        .filter(|&i| i < count);
     let goo = progress.map(|p| Goo {
         tail_x,
         head_x,
@@ -1426,29 +1460,42 @@ fn draw_workspaces(cr: &cairo::Context, height: f64, shared: &Shared, scale: f64
         let radius = DOT_RADIUS
             * scale
             * ring_scale(index, active, head_units, progress, goo.as_ref(), scale);
+        let cx = dot_center(index as f64, scale);
+        if hovered == Some(index) {
+            draw_dot_glow(cr, cx, cy, radius + 0.75 * scale, scale, palette.gold);
+        }
         if radius < 0.6 {
             // Fully swallowed by the liquid; drawing it would only poke out.
             continue;
         }
         cr.new_path();
-        cr.arc(
-            dot_center(index as f64, scale),
-            cy,
-            radius,
-            0.0,
-            std::f64::consts::TAU,
-        );
-        cr.set_source_rgba(ROSE.r, ROSE.g, ROSE.b, ROSE.a);
+        cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+        let color = if hovered == Some(index) {
+            palette.gold
+        } else {
+            palette.rose
+        };
+        cr.set_source_rgba(color.r, color.g, color.b, color.a);
         cr.set_line_width(1.5 * scale);
         cr.stroke().ok();
     }
 
+    let blob_color = if hovered == Some(active) {
+        palette.gold
+    } else {
+        palette.rose
+    };
     match progress {
-        Some(p) => draw_goo(cr, tail_x, head_x, cy, p, scale),
+        Some(p) => draw_goo(cr, tail_x, head_x, cy, p, scale, blob_color),
         None => {
             cr.new_path();
             cr.arc(head_x, cy, DOT_RADIUS * scale, 0.0, std::f64::consts::TAU);
-            cr.set_source_rgba(ROSE.r, ROSE.g, ROSE.b, ROSE.a);
+            cr.set_source_rgba(
+                blob_color.r,
+                blob_color.g,
+                blob_color.b,
+                blob_color.a,
+            );
             cr.fill().ok();
             cr.new_path();
         }
@@ -1571,10 +1618,11 @@ fn draw_side(
     font: &str,
     shared: &Shared,
     scale: f64,
+    palette: &Palette,
 ) {
     let hover = shared.hover.get();
     let reveal = shared.reveal();
-    let tint = |item: Side, base: Rgba| if hover == Some(item) { SUBTLE } else { base };
+    let tint = |item: Side, base: Rgba| if hover == Some(item) { palette.muted } else { base };
 
     let glyphs = SideGlyphs::new(cr, font, shared, scale);
 
@@ -1613,7 +1661,7 @@ fn draw_side(
         let reboot_left = reboot_right - glyphs.reboot.width;
         glyphs
             .reboot
-            .draw(cr, reboot_right, height, tint(Side::Reboot, IRIS));
+            .draw(cr, reboot_right, height, tint(Side::Reboot, palette.iris));
         rects.push(SideRect {
             item: Side::Reboot,
             x: origin_x + reboot_left,
@@ -1624,7 +1672,7 @@ fn draw_side(
         let logout_left = logout_right - glyphs.logout.width;
         glyphs
             .logout
-            .draw(cr, logout_right, height, tint(Side::Logout, FOAM));
+            .draw(cr, logout_right, height, tint(Side::Logout, palette.foam));
         rects.push(SideRect {
             item: Side::Logout,
             x: origin_x + logout_left,
@@ -1636,7 +1684,7 @@ fn draw_side(
 
     glyphs
         .power
-        .draw(cr, power_right, height, tint(Side::Power, LOVE));
+        .draw(cr, power_right, height, tint(Side::Power, palette.love));
     rects.push(SideRect {
         item: Side::Power,
         x: origin_x + power_left,
@@ -1645,7 +1693,7 @@ fn draw_side(
 
     glyphs
         .wifi
-        .draw(cr, wifi_right, height, tint(Side::Wifi, PINE));
+        .draw(cr, wifi_right, height, tint(Side::Wifi, palette.pine));
     rects.push(SideRect {
         item: Side::Wifi,
         x: origin_x + wifi_left,
@@ -1654,7 +1702,7 @@ fn draw_side(
 
     glyphs
         .volume
-        .draw(cr, volume_right, height, tint(Side::Volume, GOLD));
+        .draw(cr, volume_right, height, tint(Side::Volume, palette.gold));
     rects.push(SideRect {
         item: Side::Volume,
         x: origin_x + volume_left,
@@ -1663,7 +1711,7 @@ fn draw_side(
 
     glyphs
         .bluetooth
-        .draw(cr, bluetooth_right, height, tint(Side::Bluetooth, PINE));
+        .draw(cr, bluetooth_right, height, tint(Side::Bluetooth, palette.pine));
     rects.push(SideRect {
         item: Side::Bluetooth,
         x: origin_x + bluetooth_left,
@@ -1855,6 +1903,7 @@ fn draw_clock(
     font: &str,
     text: &str,
     scale: f64,
+    palette: &Palette,
 ) -> Option<(f64, f64, f64, f64)> {
     if text.is_empty() {
         return None;
@@ -1864,7 +1913,7 @@ fn draw_clock(
     let left = (x + (width - f64::from(text_w)) / 2.0).round();
     let top = ((height - f64::from(text_h)) / 2.0).round();
     cr.move_to(left, top);
-    cr.set_source_rgba(CLOCK_TEXT.r, CLOCK_TEXT.g, CLOCK_TEXT.b, CLOCK_TEXT.a);
+    cr.set_source_rgba(palette.text.r, palette.text.g, palette.text.b, palette.text.a);
     pangocairo::functions::show_layout(cr, &layout);
     Some((
         left,
@@ -1911,10 +1960,18 @@ fn goo_radius(u: f64, p: f64, scale: f64) -> f64 {
 /// Draws the liquid body as a chain of overlapping circles running from the
 /// tail to the head. At one-pixel spacing the circles merge into a single
 /// straight, tapered drop.
-fn draw_goo(cr: &cairo::Context, tail_x: f64, head_x: f64, cy: f64, p: f64, scale: f64) {
+fn draw_goo(
+    cr: &cairo::Context,
+    tail_x: f64,
+    head_x: f64,
+    cy: f64,
+    p: f64,
+    scale: f64,
+    color: Rgba,
+) {
     let dx = head_x - tail_x;
     let steps = (dx.abs().ceil() as i32).max(1);
-    cr.set_source_rgba(ROSE.r, ROSE.g, ROSE.b, ROSE.a);
+    cr.set_source_rgba(color.r, color.g, color.b, color.a);
     for step in 0..=steps {
         let u = f64::from(step) / f64::from(steps);
         let radius = goo_radius(u, p, scale);

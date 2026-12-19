@@ -1398,26 +1398,29 @@ pub(crate) fn effective_theme(prefs: &DockPreferences) -> DockTheme {
         theme.fade_time = v.round() as i32;
     }
 
-    if let Some((r, g, b)) = config.color_rgb() {
-        theme.fill_start = Rgba {
-            r,
-            g,
-            b,
-            a: theme.fill_start.a,
-        };
-        theme.fill_end = Rgba {
-            r,
-            g,
-            b,
-            a: theme.fill_end.a,
-        };
-        theme.inner_stroke = Rgba {
-            r,
-            g,
-            b,
-            a: theme.inner_stroke.a,
-        };
-    }
+    let palette = config.palette;
+    theme.palette = palette;
+    // The palette's base colour is the dock and bar fill too, so editing the
+    // overall theme recolours the whole shell from one place.
+    let base = palette.base;
+    theme.fill_start = Rgba {
+        r: base.r,
+        g: base.g,
+        b: base.b,
+        a: theme.fill_start.a,
+    };
+    theme.fill_end = Rgba {
+        r: base.r,
+        g: base.g,
+        b: base.b,
+        a: theme.fill_end.a,
+    };
+    theme.inner_stroke = Rgba {
+        r: base.r,
+        g: base.g,
+        b: base.b,
+        a: theme.inner_stroke.a,
+    };
 
     theme
 }
@@ -2049,7 +2052,7 @@ fn show_context_menu(
         menu.append(entry);
     }
 
-    menu.style_context().add_class("warm-moon-menu");
+    crate::settings::theme_menu(&menu);
     menu.show_all();
     LIVE_MENU.with(|slot| {
         if let Some(old) = slot.borrow_mut().replace(menu.clone()) {
@@ -2345,7 +2348,7 @@ fn shape_region(frame: &Frame) -> gtk::cairo::Region {
     // The corner arcs are widened slightly because that is where Cairo's soft
     // edge needs the extra room; without it the compositor's background blur
     // slices through the antialiasing and the corners become a staircase.
-    const CORNER_FRINGE: f64 = 1.5;
+    const CORNER_FRINGE: f64 = 0.3;
 
     let x0 = frame.bg_x.floor();
     let y0 = frame.bg_y.floor();

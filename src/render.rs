@@ -9,15 +9,6 @@ use gtk::cairo;
 use gtk::gdk_pixbuf::{InterpType, Pixbuf};
 use gtk::prelude::*;
 
-/// Rosé Pine Moon rose. Used for the focused-app glow and the bar's current
-/// workspace dot.
-pub(crate) const ROSE: Rgba = Rgba {
-    r: 0xea as f64 / 255.0,
-    g: 0x9a as f64 / 255.0,
-    b: 0x97 as f64 / 255.0,
-    a: 1.0,
-};
-
 pub fn draw(
     cr: &cairo::Context,
     frame: &Frame,
@@ -44,7 +35,7 @@ pub fn draw(
     draw_background(cr, frame, theme, position, bg_opacity);
     // Active-window glow, behind the indicators and icons.
     for item in &frame.items {
-        draw_active_glow(cr, frame, theme, position, item, ROSE);
+        draw_active_glow(cr, frame, theme, position, item, theme.palette.rose);
     }
     for item in &frame.items {
         if item.running && item.appear >= 0.999 {
@@ -377,8 +368,9 @@ fn draw_indicator(
     };
 
     let radius = (theme.indicator_px(icon) / 8.0).clamp(1.5, 2.5);
+    let dot = theme.palette.text;
     cr.new_path();
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
+    cr.set_source_rgba(dot.r, dot.g, dot.b, 0.95);
     cr.arc(cx, cy, radius, 0.0, std::f64::consts::PI * 2.0);
     cr.fill().ok();
 }

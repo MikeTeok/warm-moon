@@ -1,20 +1,23 @@
-//! Settings window and its menus, styled with the dock's own theme colours.
+//! Settings window and its menus, styled from Warm Moon's overall palette.
 //! Lets the user pin/unpin applications, change Warm Moon's own appearance
-//! overrides (gap, colour, opacity) and lay out the top bar.
+//! overrides (gap, colours, opacity) and lay out the top bar.
 //!
 //! The sidebar groups the pages by the part of the shell they belong to: the
-//! dock's own pages under **Dock**, and the top bar's under **Bar**.
+//! dock's own pages under **Dock**, the top bar's under **Bar**, and the
+//! overall theme editor under **Shell**.
 
 use crate::config::Config;
 use crate::launcher::{load_icon, Launcher};
-use crate::theme::{DockTheme, Rgba};
+use crate::theme::{DockTheme, Palette, PaletteKey, Rgba};
 use crate::window::{self, State};
 
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+const MENU_RADIUS: f64 = 10.0;
 
 thread_local! {
     static SETTINGS_WINDOW: RefCell<Option<gtk::Window>> = const { RefCell::new(None) };
@@ -22,37 +25,94 @@ thread_local! {
     static DOCK_MENU: RefCell<Option<gtk::Menu>> = const { RefCell::new(None) };
     static BAR_MENU: RefCell<Option<gtk::Menu>> = const { RefCell::new(None) };
     static CSS_PROVIDER: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
+    /// Corner radius currently painted by the shell's windows and panels.
+    static SHELL_RADIUS: Cell<f64> = const { Cell::new(12.0) };
     /// The sidebar and the stack page each row leads to, so the window can be
     /// reopened on a particular page (the bar asks for its own).
     static SIDEBAR_NAV: RefCell<Option<(gtk::ListBox, Vec<Option<&'static str>>)>> =
         const { RefCell::new(None) };
 }
 
-/// Rosé Pine Moon accents used by the settings UI.
-const MOON_TEXT: Rgba = Rgba {
-    r: 0xe0 as f64 / 255.0,
-    g: 0xde as f64 / 255.0,
-    b: 0xf4 as f64 / 255.0,
-    a: 1.0,
-};
-const MOON_MUTED: Rgba = Rgba {
-    r: 0x90 as f64 / 255.0,
-    g: 0x8c as f64 / 255.0,
-    b: 0xaa as f64 / 255.0,
-    a: 1.0,
-};
-const MOON_IRIS: Rgba = Rgba {
-    r: 0xc4 as f64 / 255.0,
-    g: 0xa7 as f64 / 255.0,
-    b: 0xe7 as f64 / 255.0,
-    a: 1.0,
-};
-const MOON_PINE: Rgba = Rgba {
-    r: 0x3e as f64 / 255.0,
-    g: 0x8f as f64 / 255.0,
-    b: 0xb0 as f64 / 255.0,
-    a: 1.0,
-};
+/// Corner radius shared by the settings/calendar windows, control center and
+/// dock panels. Used to clip their X11 shape to the same rounded corners.
+pub fn shell_radius() -> f64 {
+    SHELL_RADIUS.with(|slot| slot.get())
+}
+
+/// Gives the settings and picker windows the same rounded X11 shape as the CSS
+/// they paint, so picom's background blur follows the corners.
+fn apply_window_shape(window: &gtk::Window) {
+    let width = f64::from(window.allocated_width());
+    let height = f64::from(window.allocated_height());
+    if width <= 1.0 || height <= 1.0 {
+        return;
+    }
+    let Some(gdk_window) = window.window() else {
+        return;
+    };
+    crate::shape::apply_rounded_window(
+        &gdk_window,
+        0.0,
+        0.0,
+        width,
+        height,
+        shell_radius(),
+    );
+}
+
+fn reshape_shell_windows() {
+    SETTINGS_WINDOW.with(|slot| {
+        if let Some(window) = slot.borrow().as_ref() {
+            apply_window_shape(window);
+        }
+    });
+    PICKER_WINDOW.with(|slot| {
+        if let Some(window) = slot.borrow().as_ref() {
+            apply_window_shape(window);
+        }
+    });
+    crate::calendar::refresh_shape();
+}
+
+/// Adds Warm Moon's context-menu styling and clips the popup window to the
+/// same rounded corners, so its translucent fill and picom blur line up.
+pub fn theme_menu(menu: &gtk::Menu) {
+    menu.style_context().add_class("warm-moon-menu");
+    menu.connect_size_allocate(|menu, allocation| {
+        shape_menu(
+            menu,
+            f64::from(allocation.width()),
+            f64::from(allocation.height()),
+        );
+    });
+    menu.connect_map(|menu| {
+        shape_menu(
+            menu,
+            f64::from(menu.allocated_width()),
+            f64::from(menu.allocated_height()),
+        );
+    });
+}
+
+fn shape_menu(menu: &gtk::Menu, width: f64, height: f64) {
+    if width <= 1.0 || height <= 1.0 {
+        return;
+    }
+    let Some(gdk_window) = menu.window() else {
+        return;
+    };
+    // GtkMenu can live inside an internal popup window; shape the toplevel
+    // GdkWindow so the compositor clips the blur, not just a child surface.
+    let gdk_window = gdk_window.toplevel();
+    crate::shape::apply_rounded_window(
+        &gdk_window,
+        0.0,
+        0.0,
+        width,
+        height,
+        MENU_RADIUS,
+    );
+}
 
 /// Installs the dock-themed CSS for the whole screen. The background uses the
 /// dock's own fill colour and effective opacity so picom blurs it exactly like
@@ -69,17 +129,23 @@ pub fn install_css(theme: &DockTheme, opacity: f64) {
         return;
     }
 
+    SHELL_RADIUS.with(|slot| slot.set(f64::from(theme.top_roundness.max(0))));
     CSS_PROVIDER.with(|slot| {
         if let Some(old) = slot.borrow_mut().take() {
             gtk::StyleContext::remove_provider_for_screen(&screen, &old);
         }
+        // Sit above GTK's user stylesheet (`~/.config/gtk-3.0/gtk.css`, loaded
+        // at USER priority). Its generic `.background` and `headerbar` rules
+        // otherwise repaint Warm Moon's windows and title bar on top of this
+        // stylesheet, bringing back the stacked backgrounds.
         gtk::StyleContext::add_provider_for_screen(
             &screen,
             &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
         *slot.borrow_mut() = Some(provider);
     });
+    reshape_shell_windows();
 }
 
 /// Right-click on the dock background: dock actions plus the settings window.
@@ -106,7 +172,7 @@ pub fn show_dock_menu(st: Rc<RefCell<State>>, area: gtk::DrawingArea, ev: &gdk::
     menu.append(&add);
     menu.append(&gtk::SeparatorMenuItem::new());
     menu.append(&restart);
-    menu.style_context().add_class("warm-moon-menu");
+    theme_menu(&menu);
     menu.show_all();
 
     DOCK_MENU.with(|slot| {
@@ -131,7 +197,7 @@ pub fn show_bar_menu(ev: &gdk::EventButton) {
 
     menu.append(&bar);
     menu.append(&dock);
-    menu.style_context().add_class("warm-moon-menu");
+    theme_menu(&menu);
     menu.show_all();
 
     BAR_MENU.with(|slot| {
@@ -261,6 +327,12 @@ fn build_settings(
             icon: "view-fullscreen",
             name: "bar",
         },
+        Nav::Section("Shell"),
+        Nav::Page {
+            title: "Theme",
+            icon: "applications-graphics",
+            name: "theme",
+        },
     ];
 
     let mut first: Option<gtk::ListBoxRow> = None;
@@ -317,6 +389,7 @@ fn build_settings(
     stack.add_named(&applications_page(st), "apps");
     stack.add_named(&appearance_page(st, area, &config), "appearance");
     stack.add_named(&bar_page(&config), "bar");
+    stack.add_named(&theme_page(st, area, &config), "theme");
     stack.add_named(&animation_page(st, area, &config), "animation");
     stack.set_visible_child_name("apps");
     body.pack_start(&stack, true, true, 0);
@@ -436,7 +509,7 @@ fn appearance_page(
 ) -> gtk::ScrolledWindow {
     let (scroll, page) = settings_page();
 
-    let (icon_size, gap_value, edge_gap_value, radius_value, color, opacity) = {
+    let (icon_size, gap_value, edge_gap_value, radius_value, opacity) = {
         let s = st.borrow();
         let icon = s.prefs.icon_size() as f64;
         (
@@ -444,7 +517,6 @@ fn appearance_page(
             s.theme.item_px(icon),
             s.edge_gap.max(0) as f64,
             s.theme.top_roundness.max(0) as f64,
-            s.theme.fill_end,
             s.bg_opacity,
         )
     };
@@ -578,58 +650,18 @@ fn appearance_page(
         });
     }
 
-    // Dock colour.
-    let color_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    color_row.set_margin_top(10);
-    color_row.set_margin_bottom(10);
-    color_row.set_margin_start(14);
-    color_row.set_margin_end(14);
-
-    let color_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let color_title = gtk::Label::new(Some("Dock colour"));
-    color_title.set_xalign(0.0);
-    color_title.style_context().add_class("row-title");
-    color_text.pack_start(&color_title, false, false, 0);
-    let color_sub = gtk::Label::new(Some("Applies after restart"));
-    color_sub.set_xalign(0.0);
-    color_sub.style_context().add_class("subtitle");
-    color_text.pack_start(&color_sub, false, false, 0);
-    color_row.pack_start(&color_text, true, true, 0);
-
-    let color_button = gtk::ColorButton::with_rgba(&gdk::RGBA::new(
-        color.r, color.g, color.b, 1.0,
-    ));
-    color_button.set_use_alpha(false);
-    {
-        let config = config.clone();
-        color_button.connect_color_set(move |button| {
-            let c = button.rgba();
-            let hex = format!(
-                "#{:02x}{:02x}{:02x}",
-                (c.red() * 255.0).round() as u8,
-                (c.green() * 255.0).round() as u8,
-                (c.blue() * 255.0).round() as u8
-            );
-            let mut config = config.borrow_mut();
-            config.color = Some(hex);
-            config.store();
-        });
-    }
-    color_row.pack_end(&color_button, false, false, 0);
-
     let rows: Vec<gtk::Widget> = vec![
         size_row.upcast(),
         gap_row.upcast(),
         edge_gap_row.upcast(),
         radius_row.upcast(),
-        color_row.upcast(),
         opacity_row.upcast(),
     ];
     page.pack_start(&group("DOCK", rows), false, false, 0);
     page.pack_start(
         &muted_label(
-            "Dock size and screen gap are live. Icon gap, corner radius and \
-             colour apply after restarting the dock.",
+            "Dock size and screen gap are live. Icon gap and corner radius \
+             apply after restarting the dock. Colours live on the Theme page.",
         ),
         false,
         false,
@@ -637,6 +669,246 @@ fn appearance_page(
     );
 
     scroll
+}
+
+/// Theme editor: every colour Warm Moon paints, applied live across the shell,
+/// with a one-click reset to the Rose Pine Moon defaults.
+fn theme_page(
+    st: &Rc<RefCell<State>>,
+    area: &gtk::DrawingArea,
+    config: &Rc<RefCell<Config>>,
+) -> gtk::ScrolledWindow {
+    let (scroll, page) = settings_page();
+    let guard = Rc::new(Cell::new(false));
+    let palette = config.borrow().palette;
+    let mut controls: Vec<(PaletteKey, gtk::ColorButton, gtk::Label)> = Vec::new();
+
+    let sections: [(&str, &[PaletteKey]); 3] = [
+        (
+            "SURFACES",
+            &[PaletteKey::Base, PaletteKey::Panel, PaletteKey::Border],
+        ),
+        ("TEXT", &[PaletteKey::Text, PaletteKey::Muted]),
+        (
+            "ACCENTS",
+            &[
+                PaletteKey::Iris,
+                PaletteKey::Pine,
+                PaletteKey::Gold,
+                PaletteKey::Love,
+                PaletteKey::Foam,
+                PaletteKey::Rose,
+            ],
+        ),
+    ];
+
+    for (title, keys) in sections {
+        let mut rows: Vec<gtk::Widget> = Vec::new();
+        for &key in keys {
+            let (row, button, hex_label) =
+                palette_color_row(key, palette.get(key), st, area, config, &guard);
+            controls.push((key, button, hex_label));
+            rows.push(row.upcast());
+        }
+        page.pack_start(&group(title, rows), false, false, 0);
+    }
+
+    // Reset every colour to the shipped Rose Pine Moon palette.
+    let reset_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    reset_row.set_margin_top(10);
+    reset_row.set_margin_bottom(11);
+    reset_row.set_margin_start(14);
+    reset_row.set_margin_end(14);
+
+    let reset_text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let reset_title = gtk::Label::new(Some("Reset colours"));
+    reset_title.set_xalign(0.0);
+    reset_title.style_context().add_class("row-title");
+    reset_text.pack_start(&reset_title, false, false, 0);
+    let reset_sub = gtk::Label::new(Some("Restore the default Rose Pine Moon palette"));
+    reset_sub.set_xalign(0.0);
+    reset_sub.set_line_wrap(true);
+    reset_sub.style_context().add_class("subtitle");
+    reset_text.pack_start(&reset_sub, false, false, 0);
+    reset_row.pack_start(&reset_text, true, true, 0);
+
+    let reset_button = gtk::Button::with_label("Reset to Rose Pine Moon");
+    {
+        let st = st.clone();
+        let area = area.clone();
+        let config = config.clone();
+        let guard = guard.clone();
+        reset_button.connect_clicked(move |_| {
+            let defaults = Palette::default();
+            {
+                let mut cfg = config.borrow_mut();
+                cfg.palette = defaults;
+                cfg.store();
+            }
+            apply_palette(&st, &area, &config);
+            guard.set(true);
+            for (key, button, label) in &controls {
+                let color = defaults.get(*key);
+                button.set_rgba(&rgba_to_gdk(color));
+                label.set_text(&color.to_hex());
+            }
+            guard.set(false);
+        });
+    }
+    reset_row.pack_end(&reset_button, false, false, 0);
+    page.pack_start(
+        &group("DEFAULTS", vec![reset_row.upcast()]),
+        false,
+        false,
+        0,
+    );
+    page.pack_start(
+        &muted_label(
+            "Every colour Warm Moon paints. Changes apply live across the dock, \
+             bar, settings, calendar and control center; the reset button restores \
+             the Rose Pine Moon defaults.",
+        ),
+        false,
+        false,
+        0,
+    );
+
+    scroll
+}
+
+fn palette_meta(key: PaletteKey) -> (&'static str, &'static str) {
+    match key {
+        PaletteKey::Base => ("Background", "Dock, bar, panels and window surfaces"),
+        PaletteKey::Panel => ("Panel", "Raised tiles, tabs, menus and controls"),
+        PaletteKey::Border => ("Border", "Outlines, frames and hairlines"),
+        PaletteKey::Text => ("Text", "Primary labels, clock and foreground text"),
+        PaletteKey::Muted => ("Muted", "Secondary text, icons and hover tint"),
+        PaletteKey::Iris => ("Iris", "Accent, focus, switches and selection"),
+        PaletteKey::Pine => ("Pine", "Wi-Fi/Bluetooth glyphs and suggested actions"),
+        PaletteKey::Gold => ("Gold", "Volume glyph"),
+        PaletteKey::Love => ("Love", "Shutdown glyph, errors and destructive actions"),
+        PaletteKey::Foam => ("Foam", "Logout glyph"),
+        PaletteKey::Rose => ("Rose", "Active workspace dot and focused-app glow"),
+    }
+}
+
+fn palette_color_row(
+    key: PaletteKey,
+    initial: Rgba,
+    st: &Rc<RefCell<State>>,
+    area: &gtk::DrawingArea,
+    config: &Rc<RefCell<Config>>,
+    guard: &Rc<Cell<bool>>,
+) -> (gtk::Box, gtk::ColorButton, gtk::Label) {
+    let (title, subtitle) = palette_meta(key);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.set_margin_top(10);
+    row.set_margin_bottom(11);
+    row.set_margin_start(14);
+    row.set_margin_end(14);
+
+    let texts = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let label = gtk::Label::new(Some(title));
+    label.set_xalign(0.0);
+    label.style_context().add_class("row-title");
+    texts.pack_start(&label, false, false, 0);
+    let sub = gtk::Label::new(Some(subtitle));
+    sub.set_xalign(0.0);
+    sub.set_line_wrap(true);
+    sub.style_context().add_class("subtitle");
+    texts.pack_start(&sub, false, false, 0);
+    row.pack_start(&texts, true, true, 0);
+
+    let hex_label = gtk::Label::new(Some(&initial.to_hex()));
+    hex_label.set_xalign(1.0);
+    hex_label.style_context().add_class("value");
+    row.pack_end(&hex_label, false, false, 0);
+
+    let button = gtk::ColorButton::with_rgba(&rgba_to_gdk(initial));
+    button.set_use_alpha(false);
+    button.set_valign(gtk::Align::Center);
+    row.pack_end(&button, false, false, 0);
+
+    {
+        let st = st.clone();
+        let area = area.clone();
+        let config = config.clone();
+        let guard = guard.clone();
+        let hex_label = hex_label.clone();
+        button.connect_color_set(move |button| {
+            if guard.get() {
+                return;
+            }
+            let c = button.rgba();
+            let new = Rgba {
+                r: c.red(),
+                g: c.green(),
+                b: c.blue(),
+                a: 1.0,
+            };
+            let current = config.borrow().palette.get(key);
+            if same_rgb(current, new) {
+                return;
+            }
+            {
+                let mut cfg = config.borrow_mut();
+                cfg.palette.set(key, new);
+                cfg.store();
+            }
+            hex_label.set_text(&new.to_hex());
+            apply_palette(&st, &area, &config);
+        });
+    }
+
+    (row, button, hex_label)
+}
+
+fn rgba_to_gdk(color: Rgba) -> gdk::RGBA {
+    gdk::RGBA::new(color.r, color.g, color.b, 1.0)
+}
+
+fn same_rgb(a: Rgba, b: Rgba) -> bool {
+    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    byte(a.r) == byte(b.r) && byte(a.g) == byte(b.g) && byte(a.b) == byte(b.b)
+}
+
+/// Applies the edited palette to the running shell: the dock's own draw state,
+/// the bar, the control center's custom tab highlight and all CSS surfaces.
+fn apply_palette(st: &Rc<RefCell<State>>, area: &gtk::DrawingArea, config: &Rc<RefCell<Config>>) {
+    let (palette, opacity) = {
+        let cfg = config.borrow();
+        (cfg.palette, cfg.opacity)
+    };
+    let theme = {
+        let mut s = st.borrow_mut();
+        let mut theme = s.theme.clone();
+        theme.palette = palette;
+        let base = palette.base;
+        theme.fill_start = Rgba {
+            r: base.r,
+            g: base.g,
+            b: base.b,
+            a: theme.fill_start.a,
+        };
+        theme.fill_end = Rgba {
+            r: base.r,
+            g: base.g,
+            b: base.b,
+            a: theme.fill_end.a,
+        };
+        theme.inner_stroke = Rgba {
+            r: base.r,
+            g: base.g,
+            b: base.b,
+            a: theme.inner_stroke.a,
+        };
+        s.theme = theme.clone();
+        theme
+    };
+    install_css(&theme, opacity);
+    area.queue_draw();
+    crate::bar::refresh_theme(&theme);
+    crate::control::refresh_theme(palette);
 }
 
 #[derive(Clone, Copy)]
@@ -1395,6 +1667,8 @@ fn themed_window(title: &str) -> gtk::Window {
     bar.set_custom_title(Some(&label));
     window.set_titlebar(Some(&bar));
 
+    window.connect_size_allocate(|window, _| apply_window_shape(window));
+    window.connect_map(|window| apply_window_shape(window));
     window
 }
 
@@ -1437,54 +1711,58 @@ fn mix(a: Rgba, b: Rgba, amount: f64) -> Rgba {
 fn build_css(theme: &DockTheme, opacity: f64) -> String {
     // The settings surface uses the dock's fill colour at the same effective
     // alpha as the dock, so picom blurs both windows identically.
+    let palette = theme.palette;
     let alpha = theme.fill_end.a.min(opacity).clamp(0.0, 1.0);
     let surface = css_rgba(theme.fill_end, alpha);
     let base = Rgba {
         a: 1.0,
-        ..theme.fill_end
+        ..palette.base
     };
-    let panel = css_rgba(mix(base, MOON_TEXT, 0.07), (alpha + 0.2).min(1.0));
-    // Popup menus are separate windows that may not be ARGB, so keep them
-    // solid for legibility.
-    let menu_panel = css_rgba(mix(base, MOON_TEXT, 0.07), 1.0);
+    let panel = css_rgba(palette.panel, (alpha + 0.2).min(1.0));
+    // Popup menus share the raised panel surface, translucent like the
+    // settings cards and control-center tiles.
+    let menu_panel = css_rgba(palette.panel, (alpha + 0.2).min(1.0));
     let border = Rgba {
         a: 0.35,
-        ..theme.outer_stroke
+        ..palette.border
     };
     // Match the dock's own outline: a LineWidth=0 theme has no border at all.
     let line = theme.line_width.max(0);
     let frame_width = format!("{line}px");
     let frame_border = if line > 0 {
-        css_rgba(theme.outer_stroke, theme.outer_stroke.a)
+        css_rgba(palette.border, 1.0)
     } else {
         "transparent".to_string()
     };
-    let hover = css_rgba(MOON_IRIS, 0.18);
-    let hover_soft = css_rgba(MOON_IRIS, 0.10);
-    let sidebar_bg = css_rgba(mix(base, MOON_TEXT, 0.04), alpha);
-    let text = css_rgba(MOON_TEXT, 1.0);
-    let muted = css_rgba(MOON_MUTED, 1.0);
-    let accent = css_rgba(MOON_IRIS, 1.0);
+    let hover = css_rgba(palette.iris, 0.18);
+    let hover_soft = css_rgba(palette.iris, 0.10);
+    let text = css_rgba(palette.text, 1.0);
+    let muted = css_rgba(palette.muted, 1.0);
+    let accent = css_rgba(palette.iris, 1.0);
     // The suggested action (Restart Dock) uses the pine accent instead of iris.
-    let pine = css_rgba(MOON_PINE, 1.0);
-    let pine_hover = css_rgba(mix(MOON_PINE, MOON_TEXT, 0.12), 1.0);
+    let pine = css_rgba(palette.pine, 1.0);
+    let pine_hover = css_rgba(mix(palette.pine, palette.text, 0.12), 1.0);
     // Control center surfaces: the quick toggles highlight in iris when on,
     // while rows sit on the same raised panel as the settings groups.
-    let on_bg = css_rgba(mix(base, MOON_IRIS, 0.22), (alpha + 0.25).min(0.95));
-    let on_hover = css_rgba(mix(base, MOON_IRIS, 0.30), (alpha + 0.28).min(0.98));
-    let row_hover = css_rgba(mix(base, MOON_TEXT, 0.13), (alpha + 0.25).min(0.95));
-    // List rows use the previous panel tint at interaction-dependent opacity:
-    // subtle on hover, strong when clicked, medium while a network's password
-    // field is open, and an iris-tinted fill for the connected row.
-    let row_tint = mix(base, MOON_TEXT, 0.07);
-    let row_hover_bg = css_rgba(MOON_IRIS, 0.08);
+    let on_bg = css_rgba(mix(base, palette.iris, 0.22), (alpha + 0.25).min(0.95));
+    let on_hover = css_rgba(mix(base, palette.iris, 0.30), (alpha + 0.28).min(0.98));
+    let row_hover = css_rgba(mix(base, palette.text, 0.13), (alpha + 0.25).min(0.95));
+    // List rows use the panel tint at interaction-dependent opacity: subtle on
+    // hover, strong when clicked, medium while a network's password field is
+    // open, and an iris-tinted fill for the connected row.
+    let row_tint = palette.panel;
+    let row_hover_bg = css_rgba(palette.iris, 0.08);
     let row_selected_bg = css_rgba(row_tint, 0.50);
     let row_clicked_bg = css_rgba(row_tint, 0.80);
-    let row_expanded_bg = css_rgba(MOON_IRIS, 0.10);
-    let row_connected_bg = css_rgba(MOON_IRIS, 0.20);
-    let scrollbar = css_rgba(MOON_MUTED, 0.45);
+    let row_expanded_bg = css_rgba(palette.iris, 0.10);
+    let row_connected_bg = css_rgba(palette.iris, 0.20);
+    let scrollbar = css_rgba(palette.muted, 0.45);
+    let love = css_rgba(palette.love, 1.0);
+    let love_border = css_rgba(palette.love, 0.45);
+    let love_soft = css_rgba(palette.love, 0.15);
     // Keep the settings surface's corners in step with the dock.
     let radius = theme.top_roundness.max(0);
+    let menu_radius = MENU_RADIUS.round() as i32;
 
     format!(
         r#"
@@ -1542,19 +1820,19 @@ window.warm-moon-settings stack {{
     background-color: transparent;
     background-image: none;
 }}
-/* The pages on the right share the sidebar's tint so the two halves of the
-   window read as one surface instead of the theme's default sheet colour. */
+/* The whole settings window is one flat surface: the sidebar, pages, groups
+   and rows do not paint their own backgrounds on top of it. */
 window.warm-moon-settings scrolledwindow.settings-page,
 window.warm-moon-settings scrolledwindow.settings-page viewport,
 window.warm-moon-settings scrolledwindow.settings-page > box {{
     background-image: none;
-    background-color: {sidebar_bg};
+    background-color: transparent;
 }}
 window.warm-moon-settings scrolledwindow.settings-page {{
     border-radius: 0 0 {radius}px 0;
 }}
 window.warm-moon-settings .sidebar-pane {{
-    background-color: {sidebar_bg};
+    background-color: transparent;
     border-right: 1px solid {border};
     border-radius: 0 0 0 {radius}px;
 }}
@@ -1586,8 +1864,9 @@ window.warm-moon-settings list.sidebar row.sidebar-section label.sidebar-header 
     letter-spacing: 1px;
 }}
 window.warm-moon-settings .group {{
-    background-color: {panel};
-    border-radius: 10px;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
 }}
 window.warm-moon-settings label.group-title {{
     color: {muted};
@@ -1608,7 +1887,7 @@ window.warm-moon-settings label.value {{
 }}
 window.warm-moon-settings switch {{
     background-image: none;
-    background-color: {panel};
+    background-color: transparent;
     border: 1px solid {border};
 }}
 window.warm-moon-settings switch:checked {{
@@ -1638,10 +1917,10 @@ window.warm-moon-settings button.add-application:hover {{
     background-color: {hover};
 }}
 window.warm-moon-settings button.destructive {{
-    color: #eb6f92;
+    color: {love};
 }}
 window.warm-moon-settings button.destructive:hover {{
-    background-color: rgba(235, 111, 146, 0.15);
+    background-color: {love_soft};
 }}
 window.warm-moon-settings label {{
     color: {text};
@@ -1662,7 +1941,7 @@ window.warm-moon-settings label.muted {{
 }}
 window.warm-moon-settings button {{
     background-image: none;
-    background-color: {panel};
+    background-color: transparent;
     border: 1px solid {border};
     border-radius: 9px;
     color: {text};
@@ -1697,7 +1976,7 @@ window.warm-moon-settings button.flat:hover {{
 }}
 window.warm-moon-settings entry {{
     background-image: none;
-    background-color: {panel};
+    background-color: transparent;
     border: 1px solid {border};
     border-radius: 9px;
     color: {text};
@@ -1732,8 +2011,8 @@ window.warm-moon-settings scrollbar {{
     background-color: transparent;
 }}
 window.warm-moon-settings scale trough {{
-    background-color: {panel};
-    border: none;
+    background-color: transparent;
+    border: 1px solid {border};
     border-radius: 999px;
     min-height: 6px;
 }}
@@ -1759,10 +2038,26 @@ window.warm-moon-settings colorbutton button {{
     min-width: 28px;
     min-height: 20px;
 }}
+window.popup.background {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}}
+window.popup decoration {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    margin: 0;
+}}
 menu.warm-moon-menu {{
     background-color: {menu_panel};
+    background-image: none;
     border: 1px solid {border};
-    border-radius: 10px;
+    border-radius: {menu_radius}px;
+    box-shadow: none;
+    margin: 0;
     padding: 5px;
 }}
 menu.warm-moon-menu menuitem {{
@@ -1964,7 +2259,7 @@ button.warm-moon-control-tab:focus {{
     padding: 1px 4px 0 4px;
 }}
 .warm-moon-control-status.error {{
-    color: #eb6f92;
+    color: {love};
 }}
 .warm-moon-control-heading {{
     color: {muted};
@@ -2114,11 +2409,11 @@ button.warm-moon-control-action.accent {{
     border-color: {accent};
 }}
 button.warm-moon-control-action.danger {{
-    color: #eb6f92;
-    border-color: rgba(235, 111, 146, 0.45);
+    color: {love};
+    border-color: {love_border};
 }}
 button.warm-moon-control-action.danger:hover {{
-    background-color: rgba(235, 111, 146, 0.15);
+    background-color: {love_soft};
 }}
 .warm-moon-control-row button.warm-moon-control-action:hover,
 .warm-moon-control-row button.warm-moon-control-action:active {{
@@ -2183,9 +2478,9 @@ entry.warm-moon-control-entry selection {{
         frame_width = frame_width,
         frame_border = frame_border,
         radius = radius,
+        menu_radius = menu_radius,
         hover = hover,
         hover_soft = hover_soft,
-        sidebar_bg = sidebar_bg,
         text = text,
         muted = muted,
         accent = accent,
@@ -2194,5 +2489,8 @@ entry.warm-moon-control-entry selection {{
         row_clicked_bg = row_clicked_bg,
         row_expanded_bg = row_expanded_bg,
         row_connected_bg = row_connected_bg,
+        love = love,
+        love_border = love_border,
+        love_soft = love_soft,
     )
 }

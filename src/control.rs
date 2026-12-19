@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use crate::anim;
 use crate::config::Config;
+use crate::theme::Palette;
 use gtk::cairo;
 use gtk::gdk;
 use gtk::glib;
@@ -40,11 +41,6 @@ const SHADOW_SLOP: i32 = 16;
 
 /// Fluid slide timing for the section tabs.
 const TAB_SLIDE_MS: f64 = 380.0;
-const TAB_IRIS: (f64, f64, f64) = (
-    0xc4 as f64 / 255.0,
-    0xa7 as f64 / 255.0,
-    0xe7 as f64 / 255.0,
-);
 
 const SECTIONS: [Section; 3] = [Section::Network, Section::Bluetooth, Section::Sound];
 
@@ -104,6 +100,18 @@ struct ControlView {
     /// One long-running command at a time, so double-clicking Connect does not
     /// start two connection attempts.
     busy: Cell<bool>,
+    /// Current overall theme palette used by the custom-drawn tab highlight.
+    palette: Rc<RefCell<Palette>>,
+}
+
+/// Updates the palette of an open control center after a theme edit.
+pub fn refresh_theme(palette: Palette) {
+    CONTROL.with(|slot| {
+        if let Some(view) = slot.borrow().as_ref() {
+            *view.palette.borrow_mut() = palette;
+            view.tabs_box.queue_draw();
+        }
+    });
 }
 
 /// Closes the control center if it is open. Returns whether one was closed.
@@ -272,7 +280,7 @@ impl TabFlow {
 
 /// Draws the active tab highlight as the same rounded rectangle the selected
 /// tab used before; only its motion is fluid.
-fn draw_fluid_tab(cr: &cairo::Context, rect: TabRect) {
+fn draw_fluid_tab(cr: &cairo::Context, rect: TabRect, palette: &Palette) {
     if rect.w <= 0.5 || rect.h <= 0.5 {
         return;
     }
@@ -292,8 +300,8 @@ fn draw_fluid_tab(cr: &cairo::Context, rect: TabRect) {
     cr.arc(left + radius, bottom - radius, radius, pi / 2.0, pi);
     cr.arc(left + radius, top + radius, radius, pi, 3.0 * pi / 2.0);
     cr.close_path();
-    let (r, g, b) = TAB_IRIS;
-    cr.set_source_rgba(r, g, b, 1.0);
+    let accent = palette.iris;
+    cr.set_source_rgba(accent.r, accent.g, accent.b, 1.0);
     cr.fill().ok();
 }
 
@@ -404,6 +412,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         .map(|prefs| crate::window::effective_theme(&prefs))
         .unwrap_or_default();
     let radius = f64::from(theme.top_roundness.max(0));
+    let palette = Rc::new(RefCell::new(theme.palette));
     let shadow_alpha = theme
         .fill_end
         .a
@@ -620,12 +629,14 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     let tab_flow = Rc::new(RefCell::new(TabFlow::default()));
     {
         let flow = tab_flow.clone();
+        let palette = palette.clone();
         tabs_box.connect_draw(move |_area, cr| {
             let now = Instant::now();
             let flow = flow.borrow();
             if flow.initialized {
                 let (shape, _) = flow.current_shape(now);
-                draw_fluid_tab(cr, shape);
+                let palette = palette.borrow();
+                draw_fluid_tab(cr, shape, &palette);
             }
             glib::Propagation::Proceed
         });
@@ -684,6 +695,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         clicked_bt: RefCell::new(None),
         clicked_audio: RefCell::new(None),
         busy: Cell::new(false),
+        palette,
     });
 
     // Tile and tab handlers are attached once the view exists. They hold weak
@@ -966,63 +978,14 @@ fn apply_control_shape(
     let Some(gdk_window) = window.window() else {
         return;
     };
-    let region = rounded_rect_region(
+    crate::shape::apply_rounded_window(
+        &gdk_window,
         f64::from(x),
         f64::from(y),
         f64::from(width.max(1)),
         f64::from(height.max(1)),
         radius,
     );
-    gdk_window.shape_combine_region(Some(&region), 0, 0);
-    gdk_window.input_shape_combine_region(&region, 0, 0);
-}
-
-/// One rounded rectangle as an X11 region, one pixel-high strip per row. A
-/// small fringe widens the arcs so the compositor's blur cannot slice through
-/// Cairo's antialiasing at the corners.
-fn rounded_rect_region(
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    radius: f64,
-) -> cairo::Region {
-    use gtk::cairo::{RectangleInt, Region};
-
-    const CORNER_FRINGE: f64 = 1.5;
-
-    let w = width.max(1.0);
-    let h = height.max(1.0);
-    let r = radius.clamp(0.0, w.min(h) / 2.0);
-    let rows = h.ceil().max(1.0) as i32;
-    let region = Region::create();
-    for row in 0..rows {
-        let yt = f64::from(row) + 0.5;
-        let yb = h - yt;
-        let inset = (corner_inset(yt, r).max(corner_inset(yb, r)) - CORNER_FRINGE)
-            .max(0.0);
-        let x0 = (x + inset).round() as i32;
-        let x1 = (x + w - inset).round() as i32;
-        if x1 > x0 {
-            let _ = region.union_rectangle(&RectangleInt::new(
-                x0,
-                y.round() as i32 + row,
-                x1 - x0,
-                1,
-            ));
-        }
-    }
-    region
-}
-
-/// Horizontal inset of a rounded rect's edge at `distance` from the corner.
-fn corner_inset(distance: f64, radius: f64) -> f64 {
-    if radius <= 0.0 || distance >= radius {
-        0.0
-    } else {
-        let d = radius - distance;
-        radius - (radius * radius - d * d).max(0.0).sqrt()
-    }
 }
 
 fn select_section(view: &Rc<ControlView>, section: Section) {

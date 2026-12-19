@@ -22,6 +22,35 @@ struct CalendarView {
     window: gtk::Window,
 }
 
+/// Re-clips the open calendar to its current corner radius, for example after
+/// the shell theme is reloaded.
+pub fn refresh_shape() {
+    CALENDAR.with(|slot| {
+        if let Some(view) = slot.borrow().as_ref() {
+            shape_calendar_window(&view.window);
+        }
+    });
+}
+
+fn shape_calendar_window(window: &gtk::Window) {
+    let width = f64::from(window.allocated_width());
+    let height = f64::from(window.allocated_height());
+    if width <= 1.0 || height <= 1.0 {
+        return;
+    }
+    let Some(gdk_window) = window.window() else {
+        return;
+    };
+    crate::shape::apply_rounded_window(
+        &gdk_window,
+        0.0,
+        0.0,
+        width,
+        height,
+        crate::settings::shell_radius(),
+    );
+}
+
 /// Closes the calendar if it is open. Returns whether one was closed.
 pub fn close() -> bool {
     let old = CALENDAR.with(|slot| slot.borrow_mut().take());
@@ -114,8 +143,11 @@ pub fn toggle(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle) {
             glib::Propagation::Proceed
         }
     });
+    window.connect_size_allocate(|window, _| shape_calendar_window(window));
+    window.connect_map(|window| shape_calendar_window(window));
 
     window.show_all();
+    shape_calendar_window(&window);
 
     // Place the card just below the clock, centred on it and clamped to the
     // screen.
