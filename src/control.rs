@@ -17,8 +17,11 @@ use std::collections::HashSet;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::anim;
+use crate::config::Config;
+use gtk::cairo;
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
@@ -26,6 +29,22 @@ use pango::EllipsizeMode;
 
 const PANEL_WIDTH: i32 = 440;
 const PANEL_HEIGHT: i32 = 552;
+/// Room around the panel for its drop shadow, the same reach as the bar/dock.
+const SHADOW_PAD: i32 = crate::layout::SHADOW as i32;
+/// Extra transparent room on the shadow window's right and bottom. The shadow
+/// is anchored to the panel's live root coordinates when it is drawn, so a
+/// slightly stale window-manager placement cannot open a gap; this margin
+/// keeps the tail from being clipped while that placement settles and keeps
+/// picom's global corner rounding away from the painted shadow.
+const SHADOW_SLOP: i32 = 16;
+
+/// Fluid slide timing for the section tabs.
+const TAB_SLIDE_MS: f64 = 380.0;
+const TAB_IRIS: (f64, f64, f64) = (
+    0xc4 as f64 / 255.0,
+    0xa7 as f64 / 255.0,
+    0xe7 as f64 / 255.0,
+);
 
 const SECTIONS: [Section; 3] = [Section::Network, Section::Bluetooth, Section::Sound];
 
@@ -54,8 +73,11 @@ thread_local! {
 
 struct ControlView {
     window: gtk::Window,
+    shadow_window: gtk::Window,
     stack: gtk::Stack,
     tabs: Vec<(Section, gtk::Button)>,
+    tabs_box: gtk::Box,
+    tab_flow: Rc<RefCell<TabFlow>>,
     wifi_tile: gtk::Button,
     bt_tile: gtk::Button,
     sound_tile: gtk::Button,
@@ -70,6 +92,9 @@ struct ControlView {
     sound_content: gtk::Box,
     section: Cell<Section>,
     expanded_wifi: RefCell<Option<String>>,
+    /// Whether the next rebuilt expanded Wi-Fi row should animate open. Set
+    /// only when the user opens a password field, not on ordinary refreshes.
+    animate_wifi_expand: Cell<bool>,
     /// The last row clicked in each section, kept highlighted at 50% so a
     /// click has a clear, persistent result even while an async command runs
     /// or when the backend state has not changed yet.
@@ -85,6 +110,7 @@ struct ControlView {
 pub fn close() -> bool {
     let old = CONTROL.with(|slot| slot.borrow_mut().take());
     if let Some(view) = old {
+        view.shadow_window.hide();
         view.window.hide();
         true
     } else {
@@ -109,10 +135,228 @@ pub fn toggle(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Sect
     open(anchor, pointing, section);
 }
 
+/// Rectangle of one tab in the tab canvas's coordinates.
+#[derive(Clone, Copy, Default)]
+struct TabRect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl TabRect {
+    fn right(self) -> f64 {
+        self.x + self.w
+    }
+
+    fn bottom(self) -> f64 {
+        self.y + self.h
+    }
+
+    fn center_x(self) -> f64 {
+        self.x + self.w / 2.0
+    }
+
+    fn close_to(self, other: Self) -> bool {
+        (self.x - other.x).abs() < 0.5
+            && (self.y - other.y).abs() < 0.5
+            && (self.w - other.w).abs() < 0.5
+            && (self.h - other.h).abs() < 0.5
+    }
+}
+
+/// Slide animation for the control center's active tab highlight. The rounded
+/// rectangle keeps its normal shape and glides smoothly between tabs.
+struct TabFlow {
+    from: TabRect,
+    to: TabRect,
+    start: Option<Instant>,
+    duration_ms: f64,
+    initialized: bool,
+}
+
+impl Default for TabFlow {
+    fn default() -> Self {
+        Self {
+            from: TabRect::default(),
+            to: TabRect::default(),
+            start: None,
+            duration_ms: TAB_SLIDE_MS,
+            initialized: false,
+        }
+    }
+}
+
+impl TabFlow {
+    fn snap(&mut self, rect: TabRect) {
+        self.from = rect;
+        self.to = rect;
+        self.start = None;
+        self.initialized = true;
+    }
+
+    fn move_to(&mut self, rect: TabRect) -> bool {
+        if !self.initialized {
+            self.snap(rect);
+            return true;
+        }
+        if self.to.close_to(rect) {
+            return false;
+        }
+        let now = Instant::now();
+        let (shape, _) = self.current_shape(now);
+        let distance = (rect.center_x() - shape.center_x()).abs();
+        self.from = shape;
+        self.to = rect;
+        self.duration_ms = (TAB_SLIDE_MS + distance * 0.35).clamp(TAB_SLIDE_MS, TAB_SLIDE_MS + 90.0);
+        self.start = Some(now);
+        true
+    }
+
+    fn sync(&mut self, rect: TabRect) -> bool {
+        if !self.initialized {
+            self.snap(rect);
+            return true;
+        }
+        if self.to.close_to(rect) {
+            return false;
+        }
+        if self.start.is_none() {
+            self.snap(rect);
+            return true;
+        }
+        let now = Instant::now();
+        let (shape, _) = self.current_shape(now);
+        self.from = shape;
+        self.to = rect;
+        self.start = Some(now);
+        true
+    }
+
+    fn redraw_needed(&mut self, now: Instant) -> bool {
+        let Some(start) = self.start else {
+            return false;
+        };
+        if anim::progress(now, start, self.duration_ms) >= 1.0 {
+            self.from = self.to;
+            self.start = None;
+        }
+        true
+    }
+
+    fn current_shape(&self, now: Instant) -> (TabRect, f64) {
+        if !self.initialized {
+            return (TabRect::default(), 1.0);
+        }
+        let p = self
+            .start
+            .map(|start| anim::progress(now, start, self.duration_ms))
+            .unwrap_or(1.0);
+        if p >= 1.0 {
+            return (self.to, 1.0);
+        }
+        let from = self.from;
+        let to = self.to;
+        let smooth = 1.0 - (1.0 - p).powi(4);
+        (
+            TabRect {
+                x: from.x + (to.x - from.x) * smooth,
+                y: from.y + (to.y - from.y) * smooth,
+                w: from.w + (to.w - from.w) * smooth,
+                h: from.h + (to.h - from.h) * smooth,
+            },
+            p,
+        )
+    }
+}
+
+/// Draws the active tab highlight as the same rounded rectangle the selected
+/// tab used before; only its motion is fluid.
+fn draw_fluid_tab(cr: &cairo::Context, rect: TabRect) {
+    if rect.w <= 0.5 || rect.h <= 0.5 {
+        return;
+    }
+    let radius = 8.0_f64.min(rect.h / 2.0).min(rect.w / 2.0);
+    if radius <= 0.0 {
+        return;
+    }
+    let left = rect.x;
+    let right = rect.right();
+    let top = rect.y;
+    let bottom = rect.bottom();
+    let pi = std::f64::consts::PI;
+
+    cr.new_path();
+    cr.arc(right - radius, top + radius, radius, -pi / 2.0, 0.0);
+    cr.arc(right - radius, bottom - radius, radius, 0.0, pi / 2.0);
+    cr.arc(left + radius, bottom - radius, radius, pi / 2.0, pi);
+    cr.arc(left + radius, top + radius, radius, pi, 3.0 * pi / 2.0);
+    cr.close_path();
+    let (r, g, b) = TAB_IRIS;
+    cr.set_source_rgba(r, g, b, 1.0);
+    cr.fill().ok();
+}
+
+/// Reads a tab's rectangle in the tab box's own coordinate space. GTK reports
+/// windowless widget allocations in the enclosing window's coordinates, so
+/// translate from the button to the tab box before drawing on it.
+fn tab_rect(button: &gtk::Button, tabs_box: &gtk::Box) -> Option<TabRect> {
+    let allocation = button.allocation();
+    if allocation.width() <= 8 || allocation.height() <= 8 {
+        return None;
+    }
+    let (x, y) = button.translate_coordinates(tabs_box, 0, 0)?;
+    Some(TabRect {
+        x: f64::from(x),
+        y: f64::from(y),
+        w: f64::from(allocation.width()),
+        h: f64::from(allocation.height()),
+    })
+}
+
+fn selected_tab_rect(view: &ControlView) -> Option<TabRect> {
+    let (_, button) = view
+        .tabs
+        .iter()
+        .find(|(section, _)| *section == view.section.get())?;
+    tab_rect(button, &view.tabs_box)
+}
+
+/// Darkens a tab's icon and label while the flowing highlight is underneath it.
+/// During a slide the pill can cover two tabs at once, and both read clearly on
+/// the iris fill instead of flashing dark text on the dark panel.
+fn update_tab_colors(view: &ControlView) {
+    let flow = view.tab_flow.borrow();
+    if !flow.initialized {
+        return;
+    }
+    let (shape, _) = flow.current_shape(Instant::now());
+    let left = shape.x;
+    let right = shape.right();
+    for (_, button) in &view.tabs {
+        let covered = tab_rect(button, &view.tabs_box)
+            .map(|rect| {
+                let cx = rect.center_x();
+                cx >= left && cx <= right
+            })
+            .unwrap_or(false);
+        let style = button.style_context();
+        if covered && !style.has_class("selected") {
+            style.add_class("selected");
+        } else if !covered && style.has_class("selected") {
+            style.remove_class("selected");
+        }
+    }
+}
+
 fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_decorated(false);
-    window.set_resizable(false);
+    // Programmatic resizing (and the window manager's final configure) is
+    // ignored on a non-resizable GtkWindow; the bar is resizable for the same
+    // reason even though its decorations and type hint keep the user from
+    // dragging it.
+    window.set_resizable(true);
     window.set_skip_taskbar_hint(true);
     window.set_skip_pager_hint(true);
     window.set_accept_focus(true);
@@ -152,9 +396,155 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     let panel_h = PANEL_HEIGHT.min((screen_h - y - 12).max(300));
     window.set_default_size(panel_w, panel_h);
 
+    // Match the CSS card's radius and effective surface alpha so the window
+    // shape and its shadow follow the same rounded panel.
+    let theme = crate::prefs::enabled_docks()
+        .first()
+        .and_then(|name| crate::prefs::DockPreferences::new(name))
+        .map(|prefs| crate::window::effective_theme(&prefs))
+        .unwrap_or_default();
+    let radius = f64::from(theme.top_roundness.max(0));
+    let shadow_alpha = theme
+        .fill_end
+        .a
+        .min(Config::load().opacity)
+        .clamp(0.0, 1.0);
+
+    // A compositor shadow would be built from the window's rectangular
+    // bounds and picom's `Warm-moon` rule disables it anyway, so paint the
+    // control center's drop shadow in its own window behind the panel, the
+    // same way the bar and dock do. The title matches the existing picom
+    // exclusion rule.
+    let shadow_window = gtk::Window::new(gtk::WindowType::Toplevel);
+    shadow_window.set_decorated(false);
+    // The shadow follows the panel's real allocated geometry, which can be
+    // larger than the requested panel size when the content needs it. Keep it
+    // resizable so GTK does not lock the shadow window to its first size.
+    shadow_window.set_resizable(true);
+    shadow_window.set_skip_taskbar_hint(true);
+    shadow_window.set_skip_pager_hint(true);
+    shadow_window.set_accept_focus(false);
+    shadow_window.set_focus_on_map(false);
+    shadow_window.set_type_hint(gdk::WindowTypeHint::Utility);
+    shadow_window.set_app_paintable(true);
+    if let Some(screen) = gtk::prelude::WidgetExt::screen(&shadow_window) {
+        if let Some(visual) = screen.rgba_visual() {
+            shadow_window.set_visual(Some(&visual));
+        }
+    }
+    shadow_window.set_title("Warm Moon shadow");
+    shadow_window.set_default_size(
+        panel_w + 2 * SHADOW_PAD + SHADOW_SLOP,
+        panel_h + 2 * SHADOW_PAD + SHADOW_SLOP,
+    );
+    shadow_window.move_(x - SHADOW_PAD, y - SHADOW_PAD);
+
+    let shadow_area = gtk::DrawingArea::new();
+    shadow_area.set_size_request(
+        panel_w + 2 * SHADOW_PAD + SHADOW_SLOP,
+        panel_h + 2 * SHADOW_PAD + SHADOW_SLOP,
+    );
+    shadow_window.add(&shadow_area);
+
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     card.style_context().add_class("warm-moon-control-card");
     window.add(&card);
+
+    // The shadow is painted from the card's live root rectangle every time it
+    // is drawn. If the window manager has not finished placing or sizing the
+    // shadow window yet, that only shifts the transparent canvas; it cannot
+    // shift where the shadow starts relative to the panel.
+    {
+        let window = window.clone();
+        let card = card.clone();
+        let shadow_window = shadow_window.clone();
+        shadow_area.connect_draw(move |area, cr| {
+            draw_control_shadow(
+                area,
+                cr,
+                &window,
+                &card,
+                &shadow_window,
+                radius,
+                shadow_alpha,
+            );
+            glib::Propagation::Proceed
+        });
+    }
+
+    // Follow the card's real allocation, not the outer window bounds, and
+    // coalesce geometry changes into one idle update after GTK and the window
+    // manager have settled. The control center is sized by its content, so
+    // the requested panel size is not always the final card size.
+    let shadow_pending = Rc::new(Cell::new(false));
+    {
+        let pending = shadow_pending.clone();
+        let window = window.clone();
+        let card_for_sync = card.clone();
+        let shadow_window = shadow_window.clone();
+        let shadow_area = shadow_area.clone();
+        card.connect_size_allocate(move |_card, _allocation| {
+            schedule_control_shadow_sync(
+                &pending,
+                &window,
+                &card_for_sync,
+                &shadow_window,
+                &shadow_area,
+                radius,
+            );
+            shadow_area.queue_draw();
+        });
+    }
+    {
+        let pending = shadow_pending.clone();
+        let window = window.clone();
+        let card = card.clone();
+        let shadow_window = shadow_window.clone();
+        let shadow_area = shadow_area.clone();
+        window.connect_configure_event(move |window, _event| {
+            schedule_control_shadow_sync(
+                &pending,
+                window,
+                &card,
+                &shadow_window,
+                &shadow_area,
+                radius,
+            );
+            shadow_area.queue_draw();
+            false
+        });
+    }
+    {
+        let pending = shadow_pending.clone();
+        let window = window.clone();
+        let card = card.clone();
+        let shadow_window = shadow_window.clone();
+        let shadow_area = shadow_area.clone();
+        window.connect_map_event(move |window, _event| {
+            schedule_control_shadow_sync(
+                &pending,
+                window,
+                &card,
+                &shadow_window,
+                &shadow_area,
+                radius,
+            );
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let shadow_area = shadow_area.clone();
+        shadow_window.connect_configure_event(move |_, _| {
+            shadow_area.queue_draw();
+            false
+        });
+    }
+    {
+        let area = shadow_area.clone();
+        shadow_area.connect_size_allocate(move |_, _| {
+            area.queue_draw();
+        });
+    }
 
     // --- Header -----------------------------------------------------------
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -198,10 +588,20 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     card.pack_start(&tiles, false, false, 0);
 
     // --- Section tabs -----------------------------------------------------
-    let tabs_box = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-    tabs_box
+    let tabs_frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tabs_frame
         .style_context()
         .add_class("warm-moon-control-tabs");
+
+    // The tab box itself paints the fluid highlight before its child buttons.
+    // It has no window of its own, so the highlight lives in the same surface
+    // as the panel and cannot be clipped by a separate child window.
+    let tabs_box = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    tabs_box.set_homogeneous(true);
+    tabs_box.set_hexpand(true);
+    tabs_box
+        .style_context()
+        .add_class("warm-moon-control-tabs-box");
     let tab_specs = [
         (Section::Network, "network-wireless-symbolic", "Wi-Fi"),
         (Section::Bluetooth, "bluetooth-symbolic", "Bluetooth"),
@@ -214,7 +614,22 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         tabs_box.pack_start(&button, true, true, 0);
         tabs.push((section, button));
     }
-    card.pack_start(&tabs_box, false, false, 0);
+    tabs_frame.pack_start(&tabs_box, true, true, 0);
+    card.pack_start(&tabs_frame, false, false, 0);
+
+    let tab_flow = Rc::new(RefCell::new(TabFlow::default()));
+    {
+        let flow = tab_flow.clone();
+        tabs_box.connect_draw(move |_area, cr| {
+            let now = Instant::now();
+            let flow = flow.borrow();
+            if flow.initialized {
+                let (shape, _) = flow.current_shape(now);
+                draw_fluid_tab(cr, shape);
+            }
+            glib::Propagation::Proceed
+        });
+    }
 
     // --- Pages ------------------------------------------------------------
     let wifi_status = status_label();
@@ -245,8 +660,11 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
 
     let view = Rc::new(ControlView {
         window: window.clone(),
+        shadow_window: shadow_window.clone(),
         stack,
         tabs,
+        tabs_box: tabs_box.clone(),
+        tab_flow: tab_flow.clone(),
         wifi_tile,
         bt_tile,
         sound_tile,
@@ -261,6 +679,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         sound_content,
         section: Cell::new(section),
         expanded_wifi: RefCell::new(None),
+        animate_wifi_expand: Cell::new(false),
         clicked_wifi: RefCell::new(None),
         clicked_bt: RefCell::new(None),
         clicked_audio: RefCell::new(None),
@@ -306,7 +725,52 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     refresh_network(&view);
     refresh_bluetooth(&view);
     refresh_sound(&view);
+    // GtkStack ignores a visible-child request for a child that is still
+    // hidden, so show the pages before choosing the section the control
+    // center was opened on. Otherwise the first page (Wi-Fi) stays selected.
+    view.stack.show_all();
     select_section(&view, section);
+
+    {
+        let weak = Rc::downgrade(&view);
+        view.tabs_box.connect_size_allocate(move |_area, _allocation| {
+            if let Some(view) = weak.upgrade() {
+                if let Some(rect) = selected_tab_rect(&view) {
+                    let changed = view.tab_flow.borrow_mut().sync(rect);
+                    if changed {
+                        update_tab_colors(&view);
+                        view.tabs_box.queue_draw();
+                    }
+                }
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(&view);
+        view.tabs_box.add_tick_callback(move |_widget, _clock| {
+            let Some(view) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let now = Instant::now();
+            let mut redraw = false;
+            {
+                let mut flow = view.tab_flow.borrow_mut();
+                if !flow.initialized {
+                    if let Some(rect) = selected_tab_rect(&view) {
+                        flow.snap(rect);
+                        redraw = true;
+                    }
+                } else if flow.redraw_needed(now) {
+                    redraw = true;
+                }
+            }
+            if redraw {
+                update_tab_colors(&view);
+                view.tabs_box.queue_draw();
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     // Closing on focus-out keeps the panel from staying over other windows.
     // The flag ignores the harmless focus-out that can arrive before the
@@ -338,23 +802,239 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     });
 
     CONTROL.with(|slot| *slot.borrow_mut() = Some(view));
+
+    // Map the shadow first and give it no input area, then map the panel on
+    // top. Shape the panel to the rounded card so picom's background blur is
+    // clipped to the corners instead of filling a square behind them.
+    shadow_window.realize();
+    if let Some(gdk_window) = shadow_window.window() {
+        let empty = cairo::Region::create();
+        gdk_window.input_shape_combine_region(&empty, 0, 0);
+    }
+    shadow_window.show_all();
+
     window.show_all();
     window.resize(panel_w, panel_h);
     window.move_(x, y);
+    // Give the panel a rounded shape before its first frame; the idle sync
+    // immediately replaces this with the card's real allocation.
+    apply_control_shape(&window, 0, 0, panel_w, panel_h, radius);
     window.present();
+
+    schedule_control_shadow_sync(
+        &shadow_pending,
+        &window,
+        &card,
+        &shadow_window,
+        &shadow_area,
+        radius,
+    );
+}
+
+/// Paints the control center's drop shadow on a transparent shadow window,
+/// anchored to the card's current root rectangle rather than to the shadow
+/// window's requested position. Window-manager placement and resizing are
+/// asynchronous; using the live rectangle means a stale shadow-window position
+/// shifts the transparent canvas, never the visible seam with the panel.
+fn draw_control_shadow(
+    area: &gtk::DrawingArea,
+    cr: &cairo::Context,
+    window: &gtk::Window,
+    card: &gtk::Box,
+    shadow_window: &gtk::Window,
+    radius: f64,
+    alpha: f64,
+) {
+    let Some(panel_gdk) = window.window() else {
+        return;
+    };
+    let Some(shadow_gdk) = shadow_window.window() else {
+        return;
+    };
+    let (_, panel_x, panel_y) = panel_gdk.origin();
+    let (_, shadow_x, shadow_y) = shadow_gdk.origin();
+
+    let card_alloc = card.allocation();
+    let area_alloc = area.allocation();
+    if card_alloc.width() <= 1 || card_alloc.height() <= 1 {
+        return;
+    }
+
+    let card_left = f64::from(panel_x + card_alloc.x());
+    let card_top = f64::from(panel_y + card_alloc.y());
+    let area_left = f64::from(shadow_x + area_alloc.x());
+    let area_top = f64::from(shadow_y + area_alloc.y());
+    let w = f64::from(card_alloc.width());
+    let h = f64::from(card_alloc.height());
+
+    crate::render::clear_bar_shadow(cr);
+    crate::render::draw_bar_shadow_at(
+        cr,
+        card_left - area_left,
+        card_top - area_top,
+        w,
+        h,
+        radius,
+        alpha,
+    );
+}
+
+/// Schedules one geometry sync after the current GTK/WM event settles, so
+/// allocation, shape and shadow-window requests do not fight an in-progress
+/// configure or layout pass.
+fn schedule_control_shadow_sync(
+    pending: &Rc<Cell<bool>>,
+    window: &gtk::Window,
+    card: &gtk::Box,
+    shadow_window: &gtk::Window,
+    shadow_area: &gtk::DrawingArea,
+    radius: f64,
+) {
+    if pending.replace(true) {
+        return;
+    }
+    let pending = pending.clone();
+    let window = window.clone();
+    let card = card.clone();
+    let shadow_window = shadow_window.clone();
+    let shadow_area = shadow_area.clone();
+    glib::idle_add_local_once(move || {
+        pending.set(false);
+        if !window.is_visible() {
+            return;
+        }
+        sync_control_shadow(
+            &window,
+            &card,
+            &shadow_window,
+            &shadow_area,
+            radius,
+        );
+    });
+}
+
+/// Keeps the control window's shape and the shadow window's request in step
+/// with the card's allocated rectangle.
+fn sync_control_shadow(
+    window: &gtk::Window,
+    card: &gtk::Box,
+    shadow_window: &gtk::Window,
+    shadow_area: &gtk::DrawingArea,
+    radius: f64,
+) {
+    let Some(panel_gdk) = window.window() else {
+        return;
+    };
+    let allocation = card.allocation();
+    let width = allocation.width();
+    let height = allocation.height();
+    if width <= 1 || height <= 1 {
+        return;
+    }
+
+    let (_, panel_x, panel_y) = panel_gdk.origin();
+    let card_x = panel_x + allocation.x();
+    let card_y = panel_y + allocation.y();
+
+    apply_control_shape(
+        window,
+        allocation.x(),
+        allocation.y(),
+        width,
+        height,
+        radius,
+    );
+
+    let shadow_width = width + 2 * SHADOW_PAD + SHADOW_SLOP;
+    let shadow_height = height + 2 * SHADOW_PAD + SHADOW_SLOP;
+    shadow_area.set_size_request(shadow_width, shadow_height);
+    shadow_window.resize(shadow_width, shadow_height);
+    shadow_window.move_(card_x - SHADOW_PAD, card_y - SHADOW_PAD);
+    shadow_area.queue_draw();
+}
+
+/// Clips the control center window to the rounded card painted by CSS. This
+/// also clips the compositor's background blur to the same corners.
+fn apply_control_shape(
+    window: &gtk::Window,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    radius: f64,
+) {
+    let Some(gdk_window) = window.window() else {
+        return;
+    };
+    let region = rounded_rect_region(
+        f64::from(x),
+        f64::from(y),
+        f64::from(width.max(1)),
+        f64::from(height.max(1)),
+        radius,
+    );
+    gdk_window.shape_combine_region(Some(&region), 0, 0);
+    gdk_window.input_shape_combine_region(&region, 0, 0);
+}
+
+/// One rounded rectangle as an X11 region, one pixel-high strip per row. A
+/// small fringe widens the arcs so the compositor's blur cannot slice through
+/// Cairo's antialiasing at the corners.
+fn rounded_rect_region(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+) -> cairo::Region {
+    use gtk::cairo::{RectangleInt, Region};
+
+    const CORNER_FRINGE: f64 = 1.5;
+
+    let w = width.max(1.0);
+    let h = height.max(1.0);
+    let r = radius.clamp(0.0, w.min(h) / 2.0);
+    let rows = h.ceil().max(1.0) as i32;
+    let region = Region::create();
+    for row in 0..rows {
+        let yt = f64::from(row) + 0.5;
+        let yb = h - yt;
+        let inset = (corner_inset(yt, r).max(corner_inset(yb, r)) - CORNER_FRINGE)
+            .max(0.0);
+        let x0 = (x + inset).round() as i32;
+        let x1 = (x + w - inset).round() as i32;
+        if x1 > x0 {
+            let _ = region.union_rectangle(&RectangleInt::new(
+                x0,
+                y.round() as i32 + row,
+                x1 - x0,
+                1,
+            ));
+        }
+    }
+    region
+}
+
+/// Horizontal inset of a rounded rect's edge at `distance` from the corner.
+fn corner_inset(distance: f64, radius: f64) -> f64 {
+    if radius <= 0.0 || distance >= radius {
+        0.0
+    } else {
+        let d = radius - distance;
+        radius - (radius * radius - d * d).max(0.0).sqrt()
+    }
 }
 
 fn select_section(view: &Rc<ControlView>, section: Section) {
     view.section.set(section);
-    for (tab_section, button) in &view.tabs {
-        let style = button.style_context();
-        if *tab_section == section {
-            style.add_class("selected");
-        } else {
-            style.remove_class("selected");
+    view.stack.set_visible_child_name(section.name());
+    if let Some(rect) = selected_tab_rect(view) {
+        let changed = view.tab_flow.borrow_mut().move_to(rect);
+        if changed {
+            update_tab_colors(view);
+            view.tabs_box.queue_draw();
         }
     }
-    view.stack.set_visible_child_name(section.name());
 }
 
 // ---------------------------------------------------------------------------
@@ -1186,6 +1866,7 @@ fn refresh_network(view: &Rc<ControlView>) {
 
     let active_profile = state.active_connection.clone();
     let interface = state.interface.clone();
+    let animate_expand = view.animate_wifi_expand.replace(false);
     let list = list_box();
     for network in state.networks {
         let row = build_network_row(
@@ -1193,6 +1874,7 @@ fn refresh_network(view: &Rc<ControlView>) {
             &network,
             interface.as_deref(),
             active_profile.as_deref(),
+            animate_expand,
         );
         list.add(&row);
     }
@@ -1205,7 +1887,13 @@ fn build_network_row(
     network: &WifiNetwork,
     interface: Option<&str>,
     active_profile: Option<&str>,
+    animate_expand: bool,
 ) -> gtk::ListBoxRow {
+    let expanded = !network.active
+        && !network.saved
+        && !network.security.is_empty()
+        && view.expanded_wifi.borrow().as_deref() == Some(network.ssid.as_str());
+
     let list_row = gtk::ListBoxRow::new();
     list_row.set_activatable(false);
     list_row.style_context().add_class("warm-moon-control-row");
@@ -1214,6 +1902,9 @@ fn build_network_row(
     }
     if network.active {
         list_row.style_context().add_class("selected");
+    }
+    if expanded {
+        list_row.style_context().add_class("expanded");
     }
 
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -1256,24 +1947,9 @@ fn build_network_row(
     texts.pack_start(&subtitle, false, false, 0);
     content.pack_start(&texts, true, true, 0);
     main.add(&content);
+    row.pack_start(&main, true, true, 0);
 
     bind_press_feedback(&main, &list_row);
-
-    let action = small_button(
-        if network.active {
-            "Disconnect"
-        } else {
-            "Connect"
-        },
-        "warm-moon-control-action",
-    );
-    bind_press_feedback(&action, &list_row);
-    let action_style = action.style_context();
-    if network.active {
-        action_style.add_class("danger");
-    } else {
-        action_style.add_class("accent");
-    }
 
     {
         let weak = Rc::downgrade(view);
@@ -1300,46 +1976,77 @@ fn build_network_row(
             }
         });
     }
-    {
-        let weak = Rc::downgrade(view);
-        let ssid = network.ssid.clone();
-        let active = network.active;
-        let saved = network.saved;
-        let secured = !network.security.is_empty();
-        let interface = interface.map(str::to_string);
-        let profile = active_profile.map(str::to_string);
-        let list_row_widget = list_row.clone();
-        action.connect_clicked(move |_| {
-            let Some(view) = weak.upgrade() else {
-                return;
-            };
-            *view.clicked_wifi.borrow_mut() = Some(ssid.clone());
-            mark_clicked_row(&list_row_widget);
-            if active {
-                disconnect_wifi(&view, &ssid, interface.as_deref(), profile.as_deref());
-            } else if saved {
-                connect_wifi_saved(&view, &ssid);
-            } else if secured {
-                toggle_wifi_expand(&view, &ssid);
+
+    // While the password field is open, Connect lives in that bottom row
+    // instead of staying in the network's top row.
+    if !expanded {
+        let action = small_button(
+            if network.active {
+                "Disconnect"
             } else {
-                connect_wifi_open(&view, &ssid);
-            }
-        });
+                "Connect"
+            },
+            "warm-moon-control-action",
+        );
+        bind_press_feedback(&action, &list_row);
+        let action_style = action.style_context();
+        if network.active {
+            action_style.add_class("danger");
+        } else {
+            action_style.add_class("accent");
+        }
+
+        {
+            let weak = Rc::downgrade(view);
+            let ssid = network.ssid.clone();
+            let active = network.active;
+            let saved = network.saved;
+            let secured = !network.security.is_empty();
+            let interface = interface.map(str::to_string);
+            let profile = active_profile.map(str::to_string);
+            let list_row_widget = list_row.clone();
+            action.connect_clicked(move |_| {
+                let Some(view) = weak.upgrade() else {
+                    return;
+                };
+                *view.clicked_wifi.borrow_mut() = Some(ssid.clone());
+                mark_clicked_row(&list_row_widget);
+                if active {
+                    disconnect_wifi(&view, &ssid, interface.as_deref(), profile.as_deref());
+                } else if saved {
+                    connect_wifi_saved(&view, &ssid);
+                } else if secured {
+                    toggle_wifi_expand(&view, &ssid);
+                } else {
+                    connect_wifi_open(&view, &ssid);
+                }
+            });
+        }
+
+        row.pack_end(&action, false, false, 0);
     }
 
-    row.pack_start(&main, true, true, 0);
-    row.pack_end(&action, false, false, 0);
-
-    let expanded = !network.active
-        && !network.saved
-        && !network.security.is_empty()
-        && view.expanded_wifi.borrow().as_deref() == Some(network.ssid.as_str());
     if expanded {
-        list_row.style_context().add_class("expanded");
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.pack_start(&row, false, false, 0);
+
         let password_row = build_password_row(view, &network.ssid);
-        column.pack_start(&password_row, false, false, 0);
+        let revealer = gtk::Revealer::new();
+        revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+        revealer.set_transition_duration(180);
+        revealer.add(&password_row);
+        if animate_expand {
+            revealer.set_reveal_child(false);
+            revealer.connect_map(|revealer| {
+                let revealer = revealer.clone();
+                glib::idle_add_local_once(move || {
+                    revealer.set_reveal_child(true);
+                });
+            });
+        } else {
+            revealer.set_reveal_child(true);
+        }
+        column.pack_start(&revealer, false, false, 0);
         list_row.add(&column);
     } else {
         list_row.add(&row);
@@ -1387,13 +2094,18 @@ fn build_password_row(view: &Rc<ControlView>, ssid: &str) -> gtk::Box {
 }
 
 fn toggle_wifi_expand(view: &Rc<ControlView>, ssid: &str) {
-    {
+    let opening = {
         let mut expanded = view.expanded_wifi.borrow_mut();
         if expanded.as_deref() == Some(ssid) {
             *expanded = None;
+            false
         } else {
             *expanded = Some(ssid.to_string());
+            true
         }
+    };
+    if opening {
+        view.animate_wifi_expand.set(true);
     }
     defer(view, |view| refresh_network(view));
 }

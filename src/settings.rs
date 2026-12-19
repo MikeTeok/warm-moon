@@ -1474,12 +1474,14 @@ fn build_css(theme: &DockTheme, opacity: f64) -> String {
     let on_hover = css_rgba(mix(base, MOON_IRIS, 0.30), (alpha + 0.28).min(0.98));
     let row_hover = css_rgba(mix(base, MOON_TEXT, 0.13), (alpha + 0.25).min(0.95));
     // List rows use the previous panel tint at interaction-dependent opacity:
-    // subtle on hover, stronger when active/selected, and medium while a
-    // network's password field is open.
+    // subtle on hover, strong when clicked, medium while a network's password
+    // field is open, and an iris-tinted fill for the connected row.
     let row_tint = mix(base, MOON_TEXT, 0.07);
-    let row_hover_bg = css_rgba(row_tint, 0.20);
+    let row_hover_bg = css_rgba(MOON_IRIS, 0.08);
     let row_selected_bg = css_rgba(row_tint, 0.50);
-    let row_expanded_bg = css_rgba(row_tint, 0.30);
+    let row_clicked_bg = css_rgba(row_tint, 0.80);
+    let row_expanded_bg = css_rgba(MOON_IRIS, 0.10);
+    let row_connected_bg = css_rgba(MOON_IRIS, 0.20);
     let scrollbar = css_rgba(MOON_MUTED, 0.45);
     // Keep the settings surface's corners in step with the dock.
     let radius = theme.top_roundness.max(0);
@@ -1921,6 +1923,12 @@ button.warm-moon-control-tile.on .warm-moon-control-tile-title {{
     border-radius: 10px;
     padding: 3px;
 }}
+.warm-moon-control-tabs-box {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}}
 button.warm-moon-control-tab {{
     background-image: none;
     background-color: transparent;
@@ -1936,12 +1944,19 @@ button.warm-moon-control-tab:hover {{
     color: {text};
 }}
 button.warm-moon-control-tab.selected {{
-    background-color: {accent};
+    background-color: transparent;
     color: {base};
     font-weight: 600;
 }}
-button.warm-moon-control-tab.selected:hover {{
-    background-color: {accent};
+button.warm-moon-control-tab.selected:hover,
+button.warm-moon-control-tab:active,
+button.warm-moon-control-tab:active:hover,
+button.warm-moon-control-tab:focus {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
 }}
 .warm-moon-control-status {{
     color: {muted};
@@ -2012,17 +2027,20 @@ scrolledwindow.warm-moon-control-scroll scrollbar slider {{
     background-color: {row_hover_bg};
 }}
 .warm-moon-control-row.selected {{
-    background-color: {row_selected_bg};
+    background-color: {row_connected_bg};
     border-color: {accent};
 }}
-.warm-moon-control-row.selected:hover {{
-    background-color: {row_selected_bg};
+.warm-moon-control-row.selected:hover,
+.warm-moon-control-row.selected.clicked,
+.warm-moon-control-row.selected.clicked:hover {{
+    background-color: {row_connected_bg};
+    border-color: {accent};
 }}
 .warm-moon-control-row.clicked {{
-    background-color: {row_selected_bg};
+    background-color: {row_clicked_bg};
 }}
 .warm-moon-control-row.clicked:hover {{
-    background-color: {row_selected_bg};
+    background-color: {row_clicked_bg};
 }}
 .warm-moon-control-row.expanded,
 .warm-moon-control-row.expanded.clicked {{
@@ -2034,8 +2052,12 @@ scrolledwindow.warm-moon-control-scroll scrollbar slider {{
 }}
 .warm-moon-control-row.pressed,
 .warm-moon-control-row.pressed:hover,
+.warm-moon-control-row.clicked.pressed,
+.warm-moon-control-row.clicked.pressed:hover,
 .warm-moon-control-row.expanded.pressed,
-.warm-moon-control-row.expanded.pressed:hover {{
+.warm-moon-control-row.expanded.pressed:hover,
+.warm-moon-control-row.selected.pressed,
+.warm-moon-control-row.selected.pressed:hover {{
     background-color: {row_selected_bg};
 }}
 button.warm-moon-control-row-main {{
@@ -2113,7 +2135,7 @@ button.warm-moon-control-action.danger:hover {{
     padding: 10px 12px;
 }}
 .warm-moon-control-password {{
-    padding: 0 2px 1px 2px;
+    padding: 4px 2px 1px 2px;
 }}
 entry.warm-moon-control-entry {{
     background-image: none;
@@ -2169,6 +2191,8 @@ entry.warm-moon-control-entry selection {{
         accent = accent,
         row_hover_bg = row_hover_bg,
         row_selected_bg = row_selected_bg,
+        row_clicked_bg = row_clicked_bg,
         row_expanded_bg = row_expanded_bg,
+        row_connected_bg = row_connected_bg,
     )
 }

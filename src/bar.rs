@@ -129,11 +129,11 @@ const SIDE_INSET: f64 = 14.0;
 /// boxes: Nerd Font glyphs carry wide side bearings, so measuring boxes leaves
 /// the icons looking much further apart than eww's do.
 /// Visible gap between the wifi and shutdown glyphs.
-const GAP_WIFI_POWER: f64 = 10.0;
+const GAP_WIFI_POWER: f64 = 8.0;
 /// Visible gap between the volume and wifi glyphs.
 const GAP_VOLUME_WIFI: f64 = 8.0;
 /// Visible gap between the bluetooth and volume glyphs.
-const GAP_BLUETOOTH_VOLUME: f64 = 6.0;
+const GAP_BLUETOOTH_VOLUME: f64 = 9.0;
 /// Visible gap between the logout and reboot glyphs. Eww packs the two actions
 /// together in its revealer, so this is tighter than the gap to the shutdown
 /// glyph.
