@@ -15,6 +15,7 @@ mod bar;
 mod calendar;
 mod config;
 mod control;
+mod fluid;
 mod layout;
 mod launcher;
 mod prefs;

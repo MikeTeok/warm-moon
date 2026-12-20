@@ -739,7 +739,7 @@ impl Bar {
 
         // Hovering the glyphs tints them, hovering the power button slides
         // logout and reboot out to its left, as eww's revealer does, and
-        // hovering a workspace dot turns that dot gold.
+        // hovering a workspace dot turns that dot the highlight colour.
         {
             let hover_shared = shared.clone();
             let redraw = area.clone();
@@ -1396,7 +1396,7 @@ fn draw_dot_glow(
     cr.restore().ok();
 }
 
-/// Workspace dots: hollow rings for every desktop, with one filled rose blob
+/// Workspace dots: hollow rings for every desktop, with one filled active blob
 /// that flows to the active one. Everything scales with the bar's height so a
 /// taller bar keeps the same proportions.
 fn draw_workspaces(
@@ -1462,7 +1462,7 @@ fn draw_workspaces(
             * ring_scale(index, active, head_units, progress, goo.as_ref(), scale);
         let cx = dot_center(index as f64, scale);
         if hovered == Some(index) {
-            draw_dot_glow(cr, cx, cy, radius + 0.75 * scale, scale, palette.gold);
+            draw_dot_glow(cr, cx, cy, radius + 0.75 * scale, scale, palette.highlight);
         }
         if radius < 0.6 {
             // Fully swallowed by the liquid; drawing it would only poke out.
@@ -1471,9 +1471,9 @@ fn draw_workspaces(
         cr.new_path();
         cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
         let color = if hovered == Some(index) {
-            palette.gold
+            palette.highlight
         } else {
-            palette.rose
+            palette.active
         };
         cr.set_source_rgba(color.r, color.g, color.b, color.a);
         cr.set_line_width(1.5 * scale);
@@ -1481,9 +1481,9 @@ fn draw_workspaces(
     }
 
     let blob_color = if hovered == Some(active) {
-        palette.gold
+        palette.highlight
     } else {
-        palette.rose
+        palette.active
     };
     match progress {
         Some(p) => draw_goo(cr, tail_x, head_x, cy, p, scale, blob_color),
@@ -1661,7 +1661,7 @@ fn draw_side(
         let reboot_left = reboot_right - glyphs.reboot.width;
         glyphs
             .reboot
-            .draw(cr, reboot_right, height, tint(Side::Reboot, palette.iris));
+            .draw(cr, reboot_right, height, tint(Side::Reboot, palette.accent));
         rects.push(SideRect {
             item: Side::Reboot,
             x: origin_x + reboot_left,
@@ -1672,7 +1672,7 @@ fn draw_side(
         let logout_left = logout_right - glyphs.logout.width;
         glyphs
             .logout
-            .draw(cr, logout_right, height, tint(Side::Logout, palette.foam));
+            .draw(cr, logout_right, height, tint(Side::Logout, palette.info));
         rects.push(SideRect {
             item: Side::Logout,
             x: origin_x + logout_left,
@@ -1684,7 +1684,7 @@ fn draw_side(
 
     glyphs
         .power
-        .draw(cr, power_right, height, tint(Side::Power, palette.love));
+        .draw(cr, power_right, height, tint(Side::Power, palette.danger));
     rects.push(SideRect {
         item: Side::Power,
         x: origin_x + power_left,
@@ -1693,7 +1693,7 @@ fn draw_side(
 
     glyphs
         .wifi
-        .draw(cr, wifi_right, height, tint(Side::Wifi, palette.pine));
+        .draw(cr, wifi_right, height, tint(Side::Wifi, palette.secondary));
     rects.push(SideRect {
         item: Side::Wifi,
         x: origin_x + wifi_left,
@@ -1702,7 +1702,7 @@ fn draw_side(
 
     glyphs
         .volume
-        .draw(cr, volume_right, height, tint(Side::Volume, palette.gold));
+        .draw(cr, volume_right, height, tint(Side::Volume, palette.highlight));
     rects.push(SideRect {
         item: Side::Volume,
         x: origin_x + volume_left,
@@ -1711,7 +1711,7 @@ fn draw_side(
 
     glyphs
         .bluetooth
-        .draw(cr, bluetooth_right, height, tint(Side::Bluetooth, palette.pine));
+        .draw(cr, bluetooth_right, height, tint(Side::Bluetooth, palette.secondary));
     rects.push(SideRect {
         item: Side::Bluetooth,
         x: origin_x + bluetooth_left,

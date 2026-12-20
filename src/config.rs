@@ -26,18 +26,18 @@
 //! bar_reserve = true
 //! # Extra reserved space below the bar, in pixels
 //! bar_reserve_gap = 0
-//! # Overall theme colours, #rrggbb (Rose Pine Moon defaults when omitted)
+//! # Overall theme colours, #rrggbb (Rosé Pine Moon defaults when omitted)
 //! theme_base = #191724
 //! theme_panel = #272533
 //! theme_border = #575279
 //! theme_text = #e0def4
 //! theme_muted = #908caa
-//! theme_iris = #c4a7e7
-//! theme_pine = #3e8fb0
-//! theme_gold = #f6c177
-//! theme_love = #eb6f92
-//! theme_foam = #9ccfd8
-//! theme_rose = #ea9a97
+//! theme_accent = #c4a7e7
+//! theme_secondary = #3e8fb0
+//! theme_highlight = #f6c177
+//! theme_danger = #eb6f92
+//! theme_info = #9ccfd8
+//! theme_active = #ea9a97
 //! # Animation durations, in milliseconds
 //! hover_time = 150
 //! zoom_time = 200
@@ -237,34 +237,34 @@ impl Config {
                             config.palette.muted = c;
                         }
                     }
-                    "theme_iris" => {
+                    "theme_accent" | "theme_iris" => {
                         if let Some(c) = Rgba::from_hex(value) {
-                            config.palette.iris = c;
+                            config.palette.accent = c;
                         }
                     }
-                    "theme_pine" => {
+                    "theme_secondary" | "theme_pine" => {
                         if let Some(c) = Rgba::from_hex(value) {
-                            config.palette.pine = c;
+                            config.palette.secondary = c;
                         }
                     }
-                    "theme_gold" => {
+                    "theme_highlight" | "theme_gold" => {
                         if let Some(c) = Rgba::from_hex(value) {
-                            config.palette.gold = c;
+                            config.palette.highlight = c;
                         }
                     }
-                    "theme_love" => {
+                    "theme_danger" | "theme_love" => {
                         if let Some(c) = Rgba::from_hex(value) {
-                            config.palette.love = c;
+                            config.palette.danger = c;
                         }
                     }
-                    "theme_foam" => {
+                    "theme_info" | "theme_foam" => {
                         if let Some(c) = Rgba::from_hex(value) {
-                            config.palette.foam = c;
+                            config.palette.info = c;
                         }
                     }
-                    "theme_rose" => {
+                    "theme_active" | "theme_rose" => {
                         if let Some(c) = Rgba::from_hex(value) {
-                            config.palette.rose = c;
+                            config.palette.active = c;
                         }
                     }
                     "hover_time" => config.hover_time = millis(value),
@@ -349,7 +349,7 @@ impl Config {
             text.push_str(&format!("bar_reserve_gap = {:.0}\n", gap));
         }
         text.push_str("# Overall theme colours, #rrggbb.\n");
-        text.push_str("# Defaults are Rose Pine Moon; reset them from Settings > Theme.\n");
+        text.push_str("# Defaults are Rosé Pine Moon; pick a preset in Settings > Theme.\n");
         for key in PaletteKey::ALL {
             text.push_str(&format!(
                 "{} = {}\n",

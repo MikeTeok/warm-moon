@@ -7,10 +7,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Instant;
 
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
+
+use crate::config::Config;
+use crate::fluid::{self, FluidReveal, RevealGeometry, RevealStyle};
+use crate::theme::Rgba;
 
 thread_local! {
     /// The calendar currently on screen, if any. A fresh calendar is built for
@@ -20,6 +25,7 @@ thread_local! {
 
 struct CalendarView {
     window: gtk::Window,
+    reveal: Rc<RefCell<FluidReveal>>,
 }
 
 /// Re-clips the open calendar to its current corner radius, for example after
@@ -27,12 +33,12 @@ struct CalendarView {
 pub fn refresh_shape() {
     CALENDAR.with(|slot| {
         if let Some(view) = slot.borrow().as_ref() {
-            shape_calendar_window(&view.window);
+            shape_calendar_window(&view.window, &view.reveal.borrow());
         }
     });
 }
 
-fn shape_calendar_window(window: &gtk::Window) {
+fn shape_calendar_window(window: &gtk::Window, reveal: &FluidReveal) {
     let width = f64::from(window.allocated_width());
     let height = f64::from(window.allocated_height());
     if width <= 1.0 || height <= 1.0 {
@@ -41,14 +47,16 @@ fn shape_calendar_window(window: &gtk::Window) {
     let Some(gdk_window) = window.window() else {
         return;
     };
-    crate::shape::apply_rounded_window(
-        &gdk_window,
-        0.0,
-        0.0,
+    let (_, window_x, _) = gdk_window.origin();
+    let geometry = RevealGeometry {
+        x: 0.0,
+        y: 0.0,
         width,
         height,
-        crate::settings::shell_radius(),
-    );
+        radius: crate::settings::shell_radius(),
+        anchor_x: reveal.anchor_root_x() - f64::from(window_x),
+    };
+    reveal.apply_shape(&gdk_window, geometry, Instant::now());
 }
 
 /// Closes the calendar if it is open. Returns whether one was closed.
@@ -83,17 +91,46 @@ pub fn toggle(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle) {
             window.set_visual(Some(&visual));
         }
     }
-    if let Some(toplevel) = anchor
+    let bar_window = anchor
         .toplevel()
-        .and_then(|widget| widget.downcast::<gtk::Window>().ok())
-    {
-        window.set_transient_for(Some(&toplevel));
+        .and_then(|widget| widget.downcast::<gtk::Window>().ok());
+    let (bar_x, bar_y) = bar_window
+        .as_ref()
+        .map(|bar| bar.position())
+        .unwrap_or((0, 0));
+    if let Some(toplevel) = bar_window.as_ref() {
+        window.set_transient_for(Some(toplevel));
     }
     window.style_context().add_class("warm-moon-calendar");
     window.set_title("Warm Moon Calendar");
 
+    let reveal_theme = crate::prefs::enabled_docks()
+        .first()
+        .and_then(|name| crate::prefs::DockPreferences::new(name))
+        .map(|prefs| crate::window::effective_theme(&prefs))
+        .unwrap_or_default();
+    let anchor_root_x = f64::from(bar_x + pointing.x() + pointing.width() / 2);
+    let surface_alpha = reveal_theme
+        .fill_end
+        .a
+        .min(Config::load().opacity)
+        .clamp(0.0, 1.0);
+    let reveal = Rc::new(RefCell::new(FluidReveal::new(
+        anchor_root_x,
+        RevealStyle {
+            fill: Rgba {
+                a: surface_alpha,
+                ..reveal_theme.fill_end
+            },
+            accent: reveal_theme.palette.accent,
+            border: (reveal_theme.line_width > 0).then_some(reveal_theme.palette.border),
+            border_width: f64::from(reveal_theme.line_width.max(0)),
+        },
+    )));
+
     let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
     card.style_context().add_class("warm-moon-calendar-card");
+    fluid::prepare_card(&card);
 
     let title = gtk::Label::new(Some(&today_text()));
     title.set_xalign(0.0);
@@ -115,6 +152,23 @@ pub fn toggle(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle) {
     card.pack_start(&calendar, false, false, 0);
 
     window.add(&card);
+    {
+        let window = window.clone();
+        let reveal = reveal.clone();
+        card.connect_draw(move |card, cr| {
+            let now = Instant::now();
+            let reveal = reveal.borrow();
+            if let Some(geometry) = fluid::overlay_geometry(
+                &window,
+                card,
+                crate::settings::shell_radius(),
+                reveal.anchor_root_x(),
+            ) {
+                reveal.draw_overlay(cr, geometry, now);
+            }
+            glib::Propagation::Proceed
+        });
+    }
 
     // Clicking any other window moves focus away; close then. The flag avoids
     // closing on a focus-out that can arrive before the first focus-in.
@@ -143,21 +197,26 @@ pub fn toggle(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle) {
             glib::Propagation::Proceed
         }
     });
-    window.connect_size_allocate(|window, _| shape_calendar_window(window));
-    window.connect_map(|window| shape_calendar_window(window));
+    {
+        let reveal = reveal.clone();
+        window.connect_size_allocate(move |window, _| {
+            shape_calendar_window(window, &reveal.borrow())
+        });
+    }
+    {
+        let reveal = reveal.clone();
+        window.connect_map(move |window| shape_calendar_window(window, &reveal.borrow()));
+    }
 
+    fluid::set_card_progress(&card, 0.0);
+    reveal.borrow_mut().restart();
     window.show_all();
-    shape_calendar_window(&window);
 
     // Place the card just below the clock, centred on it and clamped to the
     // screen.
-    let (bar_x, bar_y) = anchor
-        .toplevel()
-        .and_then(|widget| widget.downcast::<gtk::Window>().ok())
-        .map(|bar| bar.position())
-        .unwrap_or((0, 0));
     let (_, natural) = card.preferred_size();
     let card_w = natural.width.max(1);
+    let card_h = natural.height.max(1);
     let screen_w = anchor
         .screen()
         .and_then(|screen| screen.root_window())
@@ -167,9 +226,50 @@ pub fn toggle(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle) {
     let x = x.clamp(0, (screen_w - card_w).max(0));
     let y = bar_y + pointing.y() + pointing.height() + 4;
     window.move_(x, y);
+
+    // Start clipped to one water drop hanging under the clock.
+    {
+        let geometry = RevealGeometry {
+            x: 0.0,
+            y: 0.0,
+            width: f64::from(card_w),
+            height: f64::from(card_h),
+            radius: crate::settings::shell_radius(),
+            anchor_x: anchor_root_x - f64::from(x),
+        };
+        if let Some(gdk_window) = window.window() {
+            reveal
+                .borrow()
+                .apply_shape(&gdk_window, geometry, Instant::now());
+        }
+    }
     window.present();
 
-    CALENDAR.with(|slot| *slot.borrow_mut() = Some(CalendarView { window }));
+    {
+        let window = window.clone();
+        let card = card.clone();
+        let reveal = reveal.clone();
+        card.clone().add_tick_callback(move |_widget, _clock| {
+            if !window.is_visible() {
+                return glib::ControlFlow::Break;
+            }
+            let now = Instant::now();
+            let t = reveal.borrow().progress(now);
+            let done = t >= 1.0;
+            fluid::set_card_progress(&card, t);
+            shape_calendar_window(&window, &reveal.borrow());
+            card.queue_draw();
+            if done {
+                fluid::settle_card(&card);
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    CALENDAR.with(|slot| {
+        *slot.borrow_mut() = Some(CalendarView { window, reveal });
+    });
 }
 
 /// The full date shown above the month grid.

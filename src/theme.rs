@@ -63,8 +63,7 @@ impl Rgba {
     }
 }
 
-/// Every editable colour Warm Moon paints. The defaults are Rosé Pine Moon
-/// (with the deep base the shell already shipped with).
+/// Every editable colour Warm Moon paints. The defaults are Rosé Pine Moon.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub base: Rgba,
@@ -72,30 +71,149 @@ pub struct Palette {
     pub border: Rgba,
     pub text: Rgba,
     pub muted: Rgba,
-    pub iris: Rgba,
-    pub pine: Rgba,
-    pub gold: Rgba,
-    pub love: Rgba,
-    pub foam: Rgba,
-    pub rose: Rgba,
+    /// Primary accent: focus, switches and selection.
+    pub accent: Rgba,
+    /// Secondary accent: connection glyphs and suggested actions.
+    pub secondary: Rgba,
+    /// Highlight: volume glyph and highlighted workspace dot.
+    pub highlight: Rgba,
+    /// Danger: shutdown glyph, errors and destructive actions.
+    pub danger: Rgba,
+    /// Info: logout glyph.
+    pub info: Rgba,
+    /// Active-workspace dot and focused-app glow.
+    pub active: Rgba,
 }
 
 impl Default for Palette {
     fn default() -> Self {
-        Self {
-            base: Rgba::rgb(0x19 as f64 / 255.0, 0x17 as f64 / 255.0, 0x24 as f64 / 255.0),
-            panel: Rgba::rgb(0x27 as f64 / 255.0, 0x25 as f64 / 255.0, 0x33 as f64 / 255.0),
-            border: Rgba::rgb(0x57 as f64 / 255.0, 0x52 as f64 / 255.0, 0x79 as f64 / 255.0),
-            text: Rgba::rgb(0xe0 as f64 / 255.0, 0xde as f64 / 255.0, 0xf4 as f64 / 255.0),
-            muted: Rgba::rgb(0x90 as f64 / 255.0, 0x8c as f64 / 255.0, 0xaa as f64 / 255.0),
-            iris: Rgba::rgb(0xc4 as f64 / 255.0, 0xa7 as f64 / 255.0, 0xe7 as f64 / 255.0),
-            pine: Rgba::rgb(0x3e as f64 / 255.0, 0x8f as f64 / 255.0, 0xb0 as f64 / 255.0),
-            gold: Rgba::rgb(0xf6 as f64 / 255.0, 0xc1 as f64 / 255.0, 0x77 as f64 / 255.0),
-            love: Rgba::rgb(0xeb as f64 / 255.0, 0x6f as f64 / 255.0, 0x92 as f64 / 255.0),
-            foam: Rgba::rgb(0x9c as f64 / 255.0, 0xcf as f64 / 255.0, 0xd8 as f64 / 255.0),
-            rose: Rgba::rgb(0xea as f64 / 255.0, 0x9a as f64 / 255.0, 0x97 as f64 / 255.0),
+        ThemePreset::RosePineMoon.palette()
+    }
+}
+
+/// Built-in palettes users can switch between from the Theme settings page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemePreset {
+    RosePine,
+    RosePineMoon,
+    RosePineDawn,
+    Dracula,
+    Catppuccin,
+}
+
+impl ThemePreset {
+    pub const ALL: [ThemePreset; 5] = [
+        ThemePreset::RosePine,
+        ThemePreset::RosePineMoon,
+        ThemePreset::RosePineDawn,
+        ThemePreset::Dracula,
+        ThemePreset::Catppuccin,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ThemePreset::RosePine => "rose_pine",
+            ThemePreset::RosePineMoon => "rose_pine_moon",
+            ThemePreset::RosePineDawn => "rose_pine_dawn",
+            ThemePreset::Dracula => "dracula",
+            ThemePreset::Catppuccin => "catppuccin",
         }
     }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemePreset::RosePine => "Rosé Pine",
+            ThemePreset::RosePineMoon => "Rosé Pine Moon",
+            ThemePreset::RosePineDawn => "Rosé Pine Dawn",
+            ThemePreset::Dracula => "Dracula",
+            ThemePreset::Catppuccin => "Catppuccin",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|preset| preset.id() == id)
+    }
+
+    pub fn matching(palette: Palette) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|preset| preset.palette() == palette)
+    }
+
+    pub fn palette(self) -> Palette {
+        match self {
+            ThemePreset::RosePine => Palette {
+                base: hex("#191724"),
+                panel: hex("#1f1d2e"),
+                border: hex("#403d52"),
+                text: hex("#e0def4"),
+                muted: hex("#908caa"),
+                accent: hex("#c4a7e7"),
+                secondary: hex("#31748f"),
+                highlight: hex("#f6c177"),
+                danger: hex("#eb6f92"),
+                info: hex("#9ccfd8"),
+                active: hex("#ebbcba"),
+            },
+            ThemePreset::RosePineMoon => Palette {
+                // Moon's accents on the deep base Warm Moon has always shipped.
+                base: hex("#191724"),
+                panel: hex("#272533"),
+                border: hex("#575279"),
+                text: hex("#e0def4"),
+                muted: hex("#908caa"),
+                accent: hex("#c4a7e7"),
+                secondary: hex("#3e8fb0"),
+                highlight: hex("#f6c177"),
+                danger: hex("#eb6f92"),
+                info: hex("#9ccfd8"),
+                active: hex("#ea9a97"),
+            },
+            ThemePreset::RosePineDawn => Palette {
+                base: hex("#faf4ed"),
+                panel: hex("#fffaf3"),
+                border: hex("#cecacd"),
+                text: hex("#575279"),
+                muted: hex("#797593"),
+                accent: hex("#907aa9"),
+                secondary: hex("#286983"),
+                highlight: hex("#ea9d34"),
+                danger: hex("#b4637a"),
+                info: hex("#56949f"),
+                active: hex("#d7827e"),
+            },
+            ThemePreset::Dracula => Palette {
+                base: hex("#282a36"),
+                panel: hex("#44475a"),
+                border: hex("#6272a4"),
+                text: hex("#f8f8f2"),
+                muted: hex("#7d85b0"),
+                accent: hex("#bd93f9"),
+                secondary: hex("#8be9fd"),
+                highlight: hex("#f1fa8c"),
+                danger: hex("#ff5555"),
+                info: hex("#50fa7b"),
+                active: hex("#ff79c6"),
+            },
+            ThemePreset::Catppuccin => Palette {
+                base: hex("#1e1e2e"),
+                panel: hex("#313244"),
+                border: hex("#45475a"),
+                text: hex("#cdd6f4"),
+                muted: hex("#a6adc8"),
+                accent: hex("#cba6f7"),
+                secondary: hex("#89b4fa"),
+                highlight: hex("#f9e2af"),
+                danger: hex("#f38ba8"),
+                info: hex("#94e2d5"),
+                active: hex("#f5c2e7"),
+            },
+        }
+    }
+}
+
+fn hex(value: &str) -> Rgba {
+    Rgba::from_hex(value).expect("theme preset colours are valid hex")
 }
 
 /// Identifies one palette entry for persistence and the colour editor.
@@ -106,12 +224,12 @@ pub enum PaletteKey {
     Border,
     Text,
     Muted,
-    Iris,
-    Pine,
-    Gold,
-    Love,
-    Foam,
-    Rose,
+    Accent,
+    Secondary,
+    Highlight,
+    Danger,
+    Info,
+    Active,
 }
 
 impl PaletteKey {
@@ -121,12 +239,12 @@ impl PaletteKey {
         PaletteKey::Border,
         PaletteKey::Text,
         PaletteKey::Muted,
-        PaletteKey::Iris,
-        PaletteKey::Pine,
-        PaletteKey::Gold,
-        PaletteKey::Love,
-        PaletteKey::Foam,
-        PaletteKey::Rose,
+        PaletteKey::Accent,
+        PaletteKey::Secondary,
+        PaletteKey::Highlight,
+        PaletteKey::Danger,
+        PaletteKey::Info,
+        PaletteKey::Active,
     ];
 
     /// Config file key for this colour.
@@ -137,12 +255,12 @@ impl PaletteKey {
             PaletteKey::Border => "theme_border",
             PaletteKey::Text => "theme_text",
             PaletteKey::Muted => "theme_muted",
-            PaletteKey::Iris => "theme_iris",
-            PaletteKey::Pine => "theme_pine",
-            PaletteKey::Gold => "theme_gold",
-            PaletteKey::Love => "theme_love",
-            PaletteKey::Foam => "theme_foam",
-            PaletteKey::Rose => "theme_rose",
+            PaletteKey::Accent => "theme_accent",
+            PaletteKey::Secondary => "theme_secondary",
+            PaletteKey::Highlight => "theme_highlight",
+            PaletteKey::Danger => "theme_danger",
+            PaletteKey::Info => "theme_info",
+            PaletteKey::Active => "theme_active",
         }
     }
 }
@@ -155,12 +273,12 @@ impl Palette {
             PaletteKey::Border => self.border,
             PaletteKey::Text => self.text,
             PaletteKey::Muted => self.muted,
-            PaletteKey::Iris => self.iris,
-            PaletteKey::Pine => self.pine,
-            PaletteKey::Gold => self.gold,
-            PaletteKey::Love => self.love,
-            PaletteKey::Foam => self.foam,
-            PaletteKey::Rose => self.rose,
+            PaletteKey::Accent => self.accent,
+            PaletteKey::Secondary => self.secondary,
+            PaletteKey::Highlight => self.highlight,
+            PaletteKey::Danger => self.danger,
+            PaletteKey::Info => self.info,
+            PaletteKey::Active => self.active,
         }
     }
 
@@ -171,12 +289,12 @@ impl Palette {
             PaletteKey::Border => self.border = color,
             PaletteKey::Text => self.text = color,
             PaletteKey::Muted => self.muted = color,
-            PaletteKey::Iris => self.iris = color,
-            PaletteKey::Pine => self.pine = color,
-            PaletteKey::Gold => self.gold = color,
-            PaletteKey::Love => self.love = color,
-            PaletteKey::Foam => self.foam = color,
-            PaletteKey::Rose => self.rose = color,
+            PaletteKey::Accent => self.accent = color,
+            PaletteKey::Secondary => self.secondary = color,
+            PaletteKey::Highlight => self.highlight = color,
+            PaletteKey::Danger => self.danger = color,
+            PaletteKey::Info => self.info = color,
+            PaletteKey::Active => self.active = color,
         }
     }
 }
@@ -458,4 +576,30 @@ fn find_theme_file(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_round_trip_through_hex_and_match() {
+        for preset in ThemePreset::ALL {
+            let palette = preset.palette();
+            assert_eq!(ThemePreset::matching(palette), Some(preset));
+            for key in PaletteKey::ALL {
+                let color = palette.get(key);
+                assert_eq!(Rgba::from_hex(&color.to_hex()), Some(color));
+            }
+        }
+    }
+
+    #[test]
+    fn presets_are_distinct() {
+        for (index, preset) in ThemePreset::ALL.into_iter().enumerate() {
+            for other in &ThemePreset::ALL[index + 1..] {
+                assert_ne!(preset.palette(), other.palette());
+            }
+        }
+    }
 }

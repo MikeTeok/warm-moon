@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 
 use crate::anim;
 use crate::config::Config;
-use crate::theme::Palette;
+use crate::fluid::{self, FluidReveal, RevealGeometry, RevealStyle};
+use crate::theme::{Palette, Rgba};
 use gtk::cairo;
 use gtk::gdk;
 use gtk::glib;
@@ -300,7 +301,7 @@ fn draw_fluid_tab(cr: &cairo::Context, rect: TabRect, palette: &Palette) {
     cr.arc(left + radius, bottom - radius, radius, pi / 2.0, pi);
     cr.arc(left + radius, top + radius, radius, pi, 3.0 * pi / 2.0);
     cr.close_path();
-    let accent = palette.iris;
+    let accent = palette.accent;
     cr.set_source_rgba(accent.r, accent.g, accent.b, 1.0);
     cr.fill().ok();
 }
@@ -332,7 +333,7 @@ fn selected_tab_rect(view: &ControlView) -> Option<TabRect> {
 
 /// Darkens a tab's icon and label while the flowing highlight is underneath it.
 /// During a slide the pill can cover two tabs at once, and both read clearly on
-/// the iris fill instead of flashing dark text on the dark panel.
+/// the accent fill instead of flashing dark text on the dark panel.
 fn update_tab_colors(view: &ControlView) {
     let flow = view.tab_flow.borrow();
     if !flow.initialized {
@@ -418,6 +419,19 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         .a
         .min(Config::load().opacity)
         .clamp(0.0, 1.0);
+    let anchor_root_x = f64::from(bar_x + pointing.x() + pointing.width() / 2);
+    let reveal = Rc::new(RefCell::new(FluidReveal::new(
+        anchor_root_x,
+        RevealStyle {
+            fill: Rgba {
+                a: shadow_alpha,
+                ..theme.fill_end
+            },
+            accent: theme.palette.accent,
+            border: (theme.line_width > 0).then_some(theme.palette.border),
+            border_width: f64::from(theme.line_width.max(0)),
+        },
+    )));
 
     // A compositor shadow would be built from the window's rectangular
     // bounds and picom's `Warm-moon` rule disables it anyway, so paint the
@@ -457,6 +471,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
 
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     card.style_context().add_class("warm-moon-control-card");
+    fluid::prepare_card(&card);
     window.add(&card);
 
     // The shadow is painted from the card's live root rectangle every time it
@@ -467,7 +482,9 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         let window = window.clone();
         let card = card.clone();
         let shadow_window = shadow_window.clone();
+        let reveal = reveal.clone();
         shadow_area.connect_draw(move |area, cr| {
+            let alpha = shadow_alpha * reveal.borrow().shadow_factor(Instant::now());
             draw_control_shadow(
                 area,
                 cr,
@@ -475,8 +492,28 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
                 &card,
                 &shadow_window,
                 radius,
-                shadow_alpha,
+                alpha,
             );
+            glib::Propagation::Proceed
+        });
+    }
+
+    // The card paints the liquid background before its own content, then
+    // settles into its real CSS surface with no handover jump.
+    {
+        let window = window.clone();
+        let reveal = reveal.clone();
+        card.connect_draw(move |card, cr| {
+            let now = Instant::now();
+            let reveal = reveal.borrow();
+            if let Some(geometry) = fluid::overlay_geometry(
+                &window,
+                card,
+                radius,
+                reveal.anchor_root_x(),
+            ) {
+                reveal.draw_overlay(cr, geometry, now);
+            }
             glib::Propagation::Proceed
         });
     }
@@ -492,6 +529,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         let card_for_sync = card.clone();
         let shadow_window = shadow_window.clone();
         let shadow_area = shadow_area.clone();
+        let reveal_for_sync = reveal.clone();
         card.connect_size_allocate(move |_card, _allocation| {
             schedule_control_shadow_sync(
                 &pending,
@@ -499,6 +537,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
                 &card_for_sync,
                 &shadow_window,
                 &shadow_area,
+                &reveal_for_sync,
                 radius,
             );
             shadow_area.queue_draw();
@@ -510,6 +549,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         let card = card.clone();
         let shadow_window = shadow_window.clone();
         let shadow_area = shadow_area.clone();
+        let reveal_for_sync = reveal.clone();
         window.connect_configure_event(move |window, _event| {
             schedule_control_shadow_sync(
                 &pending,
@@ -517,6 +557,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
                 &card,
                 &shadow_window,
                 &shadow_area,
+                &reveal_for_sync,
                 radius,
             );
             shadow_area.queue_draw();
@@ -529,6 +570,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         let card = card.clone();
         let shadow_window = shadow_window.clone();
         let shadow_area = shadow_area.clone();
+        let reveal_for_sync = reveal.clone();
         window.connect_map_event(move |window, _event| {
             schedule_control_shadow_sync(
                 &pending,
@@ -536,6 +578,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
                 &card,
                 &shadow_window,
                 &shadow_area,
+                &reveal_for_sync,
                 radius,
             );
             glib::Propagation::Proceed
@@ -825,13 +868,66 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     }
     shadow_window.show_all();
 
+    // The center builds its live state with synchronous commands before the
+    // first frame; start the reveal clock only now so the full animation is
+    // visible once the window actually appears.
+    fluid::set_card_progress(&card, 0.0);
+    reveal.borrow_mut().restart();
     window.show_all();
     window.resize(panel_w, panel_h);
     window.move_(x, y);
-    // Give the panel a rounded shape before its first frame; the idle sync
-    // immediately replaces this with the card's real allocation.
-    apply_control_shape(&window, 0, 0, panel_w, panel_h, radius);
+    // Clip the first frame to one water drop below the clicked glyph; the
+    // frame ticker spreads it into the full panel.
+    {
+        let geometry = RevealGeometry {
+            x: 0.0,
+            y: 0.0,
+            width: f64::from(panel_w),
+            height: f64::from(panel_h),
+            radius,
+            anchor_x: anchor_root_x - f64::from(x),
+        };
+        if let Some(gdk_window) = window.window() {
+            reveal
+                .borrow()
+                .apply_shape(&gdk_window, geometry, Instant::now());
+        }
+    }
     window.present();
+
+    {
+        let window = window.clone();
+        let card = card.clone();
+        let shadow_area = shadow_area.clone();
+        let reveal = reveal.clone();
+        card.clone().add_tick_callback(move |_widget, _clock| {
+            if !window.is_visible() {
+                return glib::ControlFlow::Break;
+            }
+            let now = Instant::now();
+            let reveal_now = reveal.borrow();
+            let t = reveal_now.progress(now);
+            let done = t >= 1.0;
+            fluid::set_card_progress(&card, t);
+            if let Some(panel_gdk) = window.window() {
+                if let Some(geometry) = fluid::overlay_geometry(
+                    &window,
+                    &card,
+                    radius,
+                    reveal_now.anchor_root_x(),
+                ) {
+                    reveal_now.apply_shape(&panel_gdk, geometry, now);
+                }
+            }
+            card.queue_draw();
+            shadow_area.queue_draw();
+            if done {
+                fluid::settle_card(&card);
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     schedule_control_shadow_sync(
         &shadow_pending,
@@ -839,6 +935,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         &card,
         &shadow_window,
         &shadow_area,
+        &reveal,
         radius,
     );
 }
@@ -880,6 +977,9 @@ fn draw_control_shadow(
     let h = f64::from(card_alloc.height());
 
     crate::render::clear_bar_shadow(cr);
+    if alpha <= 0.001 {
+        return;
+    }
     crate::render::draw_bar_shadow_at(
         cr,
         card_left - area_left,
@@ -900,6 +1000,7 @@ fn schedule_control_shadow_sync(
     card: &gtk::Box,
     shadow_window: &gtk::Window,
     shadow_area: &gtk::DrawingArea,
+    reveal: &Rc<RefCell<FluidReveal>>,
     radius: f64,
 ) {
     if pending.replace(true) {
@@ -910,6 +1011,7 @@ fn schedule_control_shadow_sync(
     let card = card.clone();
     let shadow_window = shadow_window.clone();
     let shadow_area = shadow_area.clone();
+    let reveal = reveal.clone();
     glib::idle_add_local_once(move || {
         pending.set(false);
         if !window.is_visible() {
@@ -920,6 +1022,7 @@ fn schedule_control_shadow_sync(
             &card,
             &shadow_window,
             &shadow_area,
+            &reveal,
             radius,
         );
     });
@@ -932,6 +1035,7 @@ fn sync_control_shadow(
     card: &gtk::Box,
     shadow_window: &gtk::Window,
     shadow_area: &gtk::DrawingArea,
+    reveal: &Rc<RefCell<FluidReveal>>,
     radius: f64,
 ) {
     let Some(panel_gdk) = window.window() else {
@@ -948,14 +1052,16 @@ fn sync_control_shadow(
     let card_x = panel_x + allocation.x();
     let card_y = panel_y + allocation.y();
 
-    apply_control_shape(
-        window,
-        allocation.x(),
-        allocation.y(),
-        width,
-        height,
+    let reveal = reveal.borrow();
+    let geometry = RevealGeometry {
+        x: f64::from(allocation.x()),
+        y: f64::from(allocation.y()),
+        width: f64::from(width),
+        height: f64::from(height),
         radius,
-    );
+        anchor_x: reveal.anchor_root_x() - f64::from(panel_x),
+    };
+    reveal.apply_shape(&panel_gdk, geometry, Instant::now());
 
     let shadow_width = width + 2 * SHADOW_PAD + SHADOW_SLOP;
     let shadow_height = height + 2 * SHADOW_PAD + SHADOW_SLOP;
@@ -963,29 +1069,6 @@ fn sync_control_shadow(
     shadow_window.resize(shadow_width, shadow_height);
     shadow_window.move_(card_x - SHADOW_PAD, card_y - SHADOW_PAD);
     shadow_area.queue_draw();
-}
-
-/// Clips the control center window to the rounded card painted by CSS. This
-/// also clips the compositor's background blur to the same corners.
-fn apply_control_shape(
-    window: &gtk::Window,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    radius: f64,
-) {
-    let Some(gdk_window) = window.window() else {
-        return;
-    };
-    crate::shape::apply_rounded_window(
-        &gdk_window,
-        f64::from(x),
-        f64::from(y),
-        f64::from(width.max(1)),
-        f64::from(height.max(1)),
-        radius,
-    );
 }
 
 fn select_section(view: &Rc<ControlView>, section: Section) {

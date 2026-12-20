@@ -15,6 +15,18 @@ cargo build --release
 ./target/release/warm-moon
 ```
 
+Or run the setup script:
+
+```sh
+./install.sh
+```
+
+It checks for Linux/X11, GTK3 development files, cargo and GLib tools,
+warns if picom is missing, installs the Plank GSettings schema it needs under
+`~/.local/share/glib-2.0/schemas` (so Plank itself does not need to be
+installed), builds the release binary and installs it to `~/.local/bin/warm-moon`.
+Set `WARM_MOON_BIN_DIR` to install the binary elsewhere.
+
 Right-click the dock background for its menu and **Settings**.
 
 ## Configuration
@@ -24,8 +36,10 @@ settings Warm Moon adds on top of the Plank theme:
 
 - `opacity`, `gap`, `radius`, `edge_gap`
 - Overall theme colours: `theme_base`, `theme_panel`, `theme_border`,
-  `theme_text`, `theme_muted`, `theme_iris`, `theme_pine`, `theme_gold`,
-  `theme_love`, `theme_foam`, `theme_rose`
+  `theme_text`, `theme_muted`, `theme_accent`, `theme_secondary`,
+  `theme_highlight`, `theme_danger`, `theme_info`, `theme_active` (older
+  Rose Pine colour keys `theme_iris`, `theme_pine`, `theme_gold`, `theme_love`,
+  `theme_foam` and `theme_rose` are still read and rewritten on save)
 - `bar_vertical_gap`, `bar_horizontal_gap`, `bar_height`, `bar_split`,
   `bar_radius`, `bar_shadow`, `bar_reserve`, `bar_reserve_gap`
 - `hover_time`, `zoom_time`, `click_time`, `bounce_time`, `move_time`,
@@ -33,14 +47,16 @@ settings Warm Moon adds on top of the Plank theme:
 
 Most of these are also available live from **Settings**. The dock's size is
 Plank's own `icon-size`, so changing it in Warm Moon changes it for Plank too.
-Theme colours default to the Rose Pine Moon palette, can all be edited live on
-the **Theme** page and reset there in one click. An older `color` entry is
-still read as the base colour when no `theme_base` is set.
+Theme colours default to the Rosé Pine Moon palette and can be changed live on
+the **Theme** page with built-in presets (Rosé Pine, Rosé Pine Moon, Rosé Pine
+Dawn, Dracula and Catppuccin), or tuned per detail under **Advanced**, with a
+one-click reset. An older `color` entry is still read as the base colour when
+no `theme_base` is set.
 
 ## Features
 
 - A full-width top bar, starting with workspace indicators (hollow = inactive,
-  filled rose = current desktop). Click a dot to switch workspace; it presses
+  filled active = current desktop). Click a dot to switch workspace; it presses
   in, the filled blob flows over as a stretched droplet, and the dot blooms
   back to size. The bar stays above ordinary windows but sits in the window
   manager's dock layer, so a fullscreen video covers it.
@@ -82,13 +98,15 @@ still read as the base colour when no `theme_base` is set.
 - Transient items for running applications.
 - Settings window painted as one flat surface at the dock's own base colour
   and opacity, with no stacked panel or row backgrounds, and its pages grouped
-  under **Dock**, **Bar** and **Shell** in the sidebar. The **Theme** page
-  edits every colour the shell paints (background, panel, border, text, muted
-  text and the Iris, Pine, Gold, Love, Foam and Rose accents) live across the
-  dock, bar, calendar and control center, with a reset to Rose Pine Moon.
-  Right-click the bar for a menu that opens **Dock** or **Bar** settings,
-  which is the way in when the dock is hidden behind a window.
-- Rosé Pine Moon accents: rose glow for the focused app, pine for actions.
+  under **Dock**, **Bar** and **Shell** in the sidebar. The **Theme** page has
+  preset palettes and an **Advanced** section that edits every colour the
+  shell paints (background, panel, border, text, muted text, accent, secondary,
+  highlight, danger, info and active) live across the dock, bar, calendar and
+  control center, with a reset to Rosé Pine Moon. Right-click the bar for a
+  menu that opens **Dock** or **Bar** settings, which is the way in when the
+  dock is hidden behind a window.
+- Theme accents: active for the focused-app glow and workspace highlight, and
+  secondary for connection glyphs and suggested actions.
 
 ## Compositor
 

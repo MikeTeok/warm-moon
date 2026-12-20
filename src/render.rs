@@ -35,7 +35,7 @@ pub fn draw(
     draw_background(cr, frame, theme, position, bg_opacity);
     // Active-window glow, behind the indicators and icons.
     for item in &frame.items {
-        draw_active_glow(cr, frame, theme, position, item, theme.palette.rose);
+        draw_active_glow(cr, frame, theme, position, item, theme.palette.active);
     }
     for item in &frame.items {
         if item.running && item.appear >= 0.999 {

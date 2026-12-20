@@ -8,7 +8,7 @@
 
 use crate::config::Config;
 use crate::launcher::{load_icon, Launcher};
-use crate::theme::{DockTheme, Palette, PaletteKey, Rgba};
+use crate::theme::{DockTheme, Palette, PaletteKey, Rgba, ThemePreset};
 use crate::window::{self, State};
 
 use gtk::gdk;
@@ -671,8 +671,8 @@ fn appearance_page(
     scroll
 }
 
-/// Theme editor: every colour Warm Moon paints, applied live across the shell,
-/// with a one-click reset to the Rose Pine Moon defaults.
+/// Theme editor: built-in presets plus every individual colour hidden behind
+/// an Advanced disclosure, applied live across the shell.
 fn theme_page(
     st: &Rc<RefCell<State>>,
     area: &gtk::DrawingArea,
@@ -683,6 +683,91 @@ fn theme_page(
     let palette = config.borrow().palette;
     let mut controls: Vec<(PaletteKey, gtk::ColorButton, gtk::Label)> = Vec::new();
 
+    // --- Preset dropdown --------------------------------------------------
+    let preset_menu = gtk::Menu::new();
+    theme_menu(&preset_menu);
+    let items: Rc<Vec<(Option<ThemePreset>, gtk::RadioMenuItem)>> = Rc::new({
+        let mut list = Vec::new();
+        let mut first: Option<gtk::RadioMenuItem> = None;
+        for preset in ThemePreset::ALL
+            .into_iter()
+            .map(Some)
+            .chain(std::iter::once(None))
+        {
+            let text = preset.map(ThemePreset::label).unwrap_or("Custom");
+            let item = match &first {
+                Some(group) => {
+                    gtk::RadioMenuItem::with_label_from_widget(group, Some(text))
+                }
+                None => gtk::RadioMenuItem::with_label(text),
+            };
+            if first.is_none() {
+                first = Some(item.clone());
+            }
+            preset_menu.append(&item);
+            list.push((preset, item));
+        }
+        list
+    });
+    let matched = ThemePreset::matching(palette);
+    for (preset, item) in items.iter() {
+        if *preset == matched {
+            item.set_active(true);
+            break;
+        }
+    }
+    // Menu items are not automatically visible when appended; without this the
+    // popup opens as an empty box.
+    preset_menu.show_all();
+    let current_label = gtk::Label::new(Some(
+        matched.map(ThemePreset::label).unwrap_or("Custom"),
+    ));
+    current_label.set_xalign(1.0);
+    let preset_ui = PresetUi {
+        label: current_label.clone(),
+        items: items.clone(),
+        guard: guard.clone(),
+    };
+
+    let preset_button = gtk::MenuButton::new();
+    preset_button.set_use_popover(false);
+    preset_button.set_popup(Some(&preset_menu));
+    gtk::prelude::MenuButtonExt::set_direction(&preset_button, gtk::ArrowType::Down);
+    preset_button.set_valign(gtk::Align::Center);
+    preset_button.style_context().add_class("preset-menu");
+    let preset_button_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    preset_button_box.pack_start(&current_label, false, false, 0);
+    let preset_arrow =
+        gtk::Image::from_icon_name(Some("pan-down-symbolic"), gtk::IconSize::Button);
+    preset_arrow.style_context().add_class("preset-arrow");
+    preset_button_box.pack_start(&preset_arrow, false, false, 0);
+    preset_button.add(&preset_button_box);
+
+    let preset_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    preset_row.set_margin_top(10);
+    preset_row.set_margin_bottom(11);
+    preset_row.set_margin_start(14);
+    preset_row.set_margin_end(14);
+    let preset_text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let preset_title = gtk::Label::new(Some("Theme preset"));
+    preset_title.set_xalign(0.0);
+    preset_title.style_context().add_class("row-title");
+    preset_text.pack_start(&preset_title, false, false, 0);
+    let preset_sub = gtk::Label::new(Some("Choose a ready-made colour palette"));
+    preset_sub.set_xalign(0.0);
+    preset_sub.set_line_wrap(true);
+    preset_sub.style_context().add_class("subtitle");
+    preset_text.pack_start(&preset_sub, false, false, 0);
+    preset_row.pack_start(&preset_text, true, true, 0);
+    preset_row.pack_end(&preset_button, false, false, 0);
+    page.pack_start(
+        &group("THEME", vec![preset_row.upcast()]),
+        false,
+        false,
+        0,
+    );
+
+    // --- Advanced colour details -----------------------------------------
     let sections: [(&str, &[PaletteKey]); 3] = [
         (
             "SURFACES",
@@ -692,28 +777,44 @@ fn theme_page(
         (
             "ACCENTS",
             &[
-                PaletteKey::Iris,
-                PaletteKey::Pine,
-                PaletteKey::Gold,
-                PaletteKey::Love,
-                PaletteKey::Foam,
-                PaletteKey::Rose,
+                PaletteKey::Accent,
+                PaletteKey::Secondary,
+                PaletteKey::Highlight,
+                PaletteKey::Danger,
+                PaletteKey::Info,
+                PaletteKey::Active,
             ],
         ),
     ];
 
-    for (title, keys) in sections {
-        let mut rows: Vec<gtk::Widget> = Vec::new();
-        for &key in keys {
-            let (row, button, hex_label) =
-                palette_color_row(key, palette.get(key), st, area, config, &guard);
-            controls.push((key, button, hex_label));
-            rows.push(row.upcast());
+    let details = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    for (index, (title, keys)) in sections.iter().enumerate() {
+        if index > 0 {
+            details.pack_start(&hairline(), false, false, 0);
         }
-        page.pack_start(&group(title, rows), false, false, 0);
+        let heading = gtk::Label::new(Some(title));
+        heading.set_xalign(0.0);
+        heading.set_margin_start(14);
+        heading.set_margin_top(12);
+        heading.set_margin_bottom(2);
+        heading.style_context().add_class("group-title");
+        details.pack_start(&heading, false, false, 0);
+        for &key in *keys {
+            let (row, button, hex_label) = palette_color_row(
+                key,
+                palette.get(key),
+                st,
+                area,
+                config,
+                &preset_ui,
+            );
+            controls.push((key, button, hex_label));
+            details.pack_start(&row, false, false, 0);
+        }
     }
 
-    // Reset every colour to the shipped Rose Pine Moon palette.
+    // Reset every colour to the shipped Rosé Pine Moon palette.
+    details.pack_start(&hairline(), false, false, 0);
     let reset_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     reset_row.set_margin_top(10);
     reset_row.set_margin_bottom(11);
@@ -725,48 +826,146 @@ fn theme_page(
     reset_title.set_xalign(0.0);
     reset_title.style_context().add_class("row-title");
     reset_text.pack_start(&reset_title, false, false, 0);
-    let reset_sub = gtk::Label::new(Some("Restore the default Rose Pine Moon palette"));
+    let reset_sub = gtk::Label::new(Some("Restore the Rosé Pine Moon palette"));
     reset_sub.set_xalign(0.0);
     reset_sub.set_line_wrap(true);
     reset_sub.style_context().add_class("subtitle");
     reset_text.pack_start(&reset_sub, false, false, 0);
     reset_row.pack_start(&reset_text, true, true, 0);
 
-    let reset_button = gtk::Button::with_label("Reset to Rose Pine Moon");
+    let reset_button = gtk::Button::with_label("Reset to Rosé Pine Moon");
     {
         let st = st.clone();
         let area = area.clone();
         let config = config.clone();
-        let guard = guard.clone();
+        let preset_ui = preset_ui.clone();
+        let controls = controls.clone();
         reset_button.connect_clicked(move |_| {
-            let defaults = Palette::default();
+            let defaults = ThemePreset::RosePineMoon.palette();
             {
                 let mut cfg = config.borrow_mut();
                 cfg.palette = defaults;
                 cfg.store();
             }
             apply_palette(&st, &area, &config);
-            guard.set(true);
-            for (key, button, label) in &controls {
-                let color = defaults.get(*key);
-                button.set_rgba(&rgba_to_gdk(color));
-                label.set_text(&color.to_hex());
-            }
-            guard.set(false);
+            preset_ui.guard.set(true);
+            update_palette_controls(&controls, defaults);
+            preset_ui.guard.set(false);
+            preset_ui.sync(defaults);
         });
     }
     reset_row.pack_end(&reset_button, false, false, 0);
-    page.pack_start(
-        &group("DEFAULTS", vec![reset_row.upcast()]),
-        false,
-        false,
-        0,
-    );
+    details.pack_start(&reset_row, false, false, 0);
+
+    // Preset menu handlers. They are connected only after the colour rows
+    // exist so choosing a preset can refresh every swatch immediately.
+    for (preset, item) in items.iter() {
+        let preset = *preset;
+        let st = st.clone();
+        let area = area.clone();
+        let config = config.clone();
+        let preset_ui = preset_ui.clone();
+        let controls = controls.clone();
+        item.connect_toggled(move |item| {
+            if preset_ui.guard.get() || !item.is_active() {
+                return;
+            }
+            match preset {
+                Some(preset) => {
+                    let palette = preset.palette();
+                    {
+                        let mut cfg = config.borrow_mut();
+                        cfg.palette = palette;
+                        cfg.store();
+                    }
+                    apply_palette(&st, &area, &config);
+                    preset_ui.guard.set(true);
+                    update_palette_controls(&controls, palette);
+                    preset_ui.label.set_text(preset.label());
+                    preset_ui.guard.set(false);
+                }
+                None => {
+                    let palette = config.borrow().palette;
+                    if ThemePreset::matching(palette).is_some() {
+                        // Clicking "Custom" while a preset is active snaps
+                        // back to that preset.
+                        preset_ui.sync(palette);
+                    } else {
+                        preset_ui.guard.set(true);
+                        preset_ui.label.set_text("Custom");
+                        preset_ui.guard.set(false);
+                    }
+                }
+            }
+        });
+    }
+
+    let advanced_card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    advanced_card.style_context().add_class("group");
+
+    let advanced_button = gtk::Button::new();
+    advanced_button.style_context().add_class("advanced-toggle");
+    let advanced_line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    advanced_line.set_margin_top(10);
+    advanced_line.set_margin_bottom(11);
+    advanced_line.set_margin_start(14);
+    advanced_line.set_margin_end(14);
+    let advanced_text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let advanced_title = gtk::Label::new(Some("Advanced"));
+    advanced_title.set_xalign(0.0);
+    advanced_title.style_context().add_class("row-title");
+    advanced_text.pack_start(&advanced_title, false, false, 0);
+    let advanced_sub = gtk::Label::new(Some("Edit individual colour details"));
+    advanced_sub.set_xalign(0.0);
+    advanced_sub.set_line_wrap(true);
+    advanced_sub.style_context().add_class("subtitle");
+    advanced_text.pack_start(&advanced_sub, false, false, 0);
+    advanced_line.pack_start(&advanced_text, true, true, 0);
+    let advanced_arrow =
+        gtk::Image::from_icon_name(Some("pan-end-symbolic"), gtk::IconSize::Button);
+    advanced_arrow.set_valign(gtk::Align::Center);
+    advanced_arrow.style_context().add_class("advanced-chevron");
+    advanced_line.pack_end(&advanced_arrow, false, false, 0);
+    advanced_button.add(&advanced_line);
+
+    let revealer = gtk::Revealer::new();
+    revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+    revealer.set_transition_duration(180);
+    revealer.set_reveal_child(false);
+    revealer.add(&details);
+
+    let expanded = Rc::new(Cell::new(false));
+    {
+        let revealer = revealer.clone();
+        let advanced_arrow = advanced_arrow.clone();
+        let expanded = expanded.clone();
+        advanced_button.connect_clicked(move |_| {
+            let open = !expanded.get();
+            expanded.set(open);
+            revealer.set_reveal_child(open);
+            advanced_arrow.set_from_icon_name(
+                Some(if open {
+                    "pan-down-symbolic"
+                } else {
+                    "pan-end-symbolic"
+                }),
+                gtk::IconSize::Button,
+            );
+        });
+    }
+
+    advanced_card.pack_start(&advanced_button, false, false, 0);
+    advanced_card.pack_start(&revealer, false, false, 0);
+    let advanced_wrapper = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    advanced_wrapper.set_margin_bottom(20);
+    advanced_wrapper.pack_start(&group_title("COLOURS"), false, false, 0);
+    advanced_wrapper.pack_start(&advanced_card, false, false, 0);
+    page.pack_start(&advanced_wrapper, false, false, 0);
     page.pack_start(
         &muted_label(
-            "Every colour Warm Moon paints. Changes apply live across the dock, \
-             bar, settings, calendar and control center; the reset button restores \
-             the Rose Pine Moon defaults.",
+            "Choose a preset or expand Advanced to tune individual colours. \
+             Changes apply live across the dock, bar, settings, calendar and \
+             control center; Reset restores the Rosé Pine Moon palette.",
         ),
         false,
         false,
@@ -776,6 +975,41 @@ fn theme_page(
     scroll
 }
 
+#[derive(Clone)]
+struct PresetUi {
+    label: gtk::Label,
+    items: Rc<Vec<(Option<ThemePreset>, gtk::RadioMenuItem)>>,
+    guard: Rc<Cell<bool>>,
+}
+
+impl PresetUi {
+    /// Reflects the palette's matching preset (or Custom) in the dropdown
+    /// label and radio selection without firing the menu handlers.
+    fn sync(&self, palette: Palette) {
+        let matched = ThemePreset::matching(palette);
+        self.label.set_text(matched.map(ThemePreset::label).unwrap_or("Custom"));
+        self.guard.set(true);
+        for (preset, item) in self.items.iter() {
+            if *preset == matched {
+                item.set_active(true);
+                break;
+            }
+        }
+        self.guard.set(false);
+    }
+}
+
+fn update_palette_controls(
+    controls: &[(PaletteKey, gtk::ColorButton, gtk::Label)],
+    palette: Palette,
+) {
+    for (key, button, label) in controls {
+        let color = palette.get(*key);
+        button.set_rgba(&rgba_to_gdk(color));
+        label.set_text(&color.to_hex());
+    }
+}
+
 fn palette_meta(key: PaletteKey) -> (&'static str, &'static str) {
     match key {
         PaletteKey::Base => ("Background", "Dock, bar, panels and window surfaces"),
@@ -783,12 +1017,12 @@ fn palette_meta(key: PaletteKey) -> (&'static str, &'static str) {
         PaletteKey::Border => ("Border", "Outlines, frames and hairlines"),
         PaletteKey::Text => ("Text", "Primary labels, clock and foreground text"),
         PaletteKey::Muted => ("Muted", "Secondary text, icons and hover tint"),
-        PaletteKey::Iris => ("Iris", "Accent, focus, switches and selection"),
-        PaletteKey::Pine => ("Pine", "Wi-Fi/Bluetooth glyphs and suggested actions"),
-        PaletteKey::Gold => ("Gold", "Volume glyph"),
-        PaletteKey::Love => ("Love", "Shutdown glyph, errors and destructive actions"),
-        PaletteKey::Foam => ("Foam", "Logout glyph"),
-        PaletteKey::Rose => ("Rose", "Active workspace dot and focused-app glow"),
+        PaletteKey::Accent => ("Accent", "Focus, switches and selection"),
+        PaletteKey::Secondary => ("Secondary", "Wi-Fi/Bluetooth glyphs and suggested actions"),
+        PaletteKey::Highlight => ("Highlight", "Volume glyph and highlighted workspace dot"),
+        PaletteKey::Danger => ("Danger", "Shutdown glyph, errors and destructive actions"),
+        PaletteKey::Info => ("Info", "Logout glyph"),
+        PaletteKey::Active => ("Active", "Active workspace dot and focused-app glow"),
     }
 }
 
@@ -798,8 +1032,9 @@ fn palette_color_row(
     st: &Rc<RefCell<State>>,
     area: &gtk::DrawingArea,
     config: &Rc<RefCell<Config>>,
-    guard: &Rc<Cell<bool>>,
+    preset_ui: &PresetUi,
 ) -> (gtk::Box, gtk::ColorButton, gtk::Label) {
+    let guard = preset_ui.guard.clone();
     let (title, subtitle) = palette_meta(key);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row.set_margin_top(10);
@@ -834,6 +1069,7 @@ fn palette_color_row(
         let area = area.clone();
         let config = config.clone();
         let guard = guard.clone();
+        let preset_ui = preset_ui.clone();
         let hex_label = hex_label.clone();
         button.connect_color_set(move |button| {
             if guard.get() {
@@ -857,6 +1093,8 @@ fn palette_color_row(
             }
             hex_label.set_text(&new.to_hex());
             apply_palette(&st, &area, &config);
+            let palette = config.borrow().palette;
+            preset_ui.sync(palette);
         });
     }
 
@@ -1734,32 +1972,32 @@ fn build_css(theme: &DockTheme, opacity: f64) -> String {
     } else {
         "transparent".to_string()
     };
-    let hover = css_rgba(palette.iris, 0.18);
-    let hover_soft = css_rgba(palette.iris, 0.10);
+    let hover = css_rgba(palette.accent, 0.18);
+    let hover_soft = css_rgba(palette.accent, 0.10);
     let text = css_rgba(palette.text, 1.0);
     let muted = css_rgba(palette.muted, 1.0);
-    let accent = css_rgba(palette.iris, 1.0);
-    // The suggested action (Restart Dock) uses the pine accent instead of iris.
-    let pine = css_rgba(palette.pine, 1.0);
-    let pine_hover = css_rgba(mix(palette.pine, palette.text, 0.12), 1.0);
-    // Control center surfaces: the quick toggles highlight in iris when on,
+    let accent = css_rgba(palette.accent, 1.0);
+    // The suggested action (Restart Dock) uses the secondary accent.
+    let secondary = css_rgba(palette.secondary, 1.0);
+    let secondary_hover = css_rgba(mix(palette.secondary, palette.text, 0.12), 1.0);
+    // Control center surfaces: the quick toggles highlight in accent when on,
     // while rows sit on the same raised panel as the settings groups.
-    let on_bg = css_rgba(mix(base, palette.iris, 0.22), (alpha + 0.25).min(0.95));
-    let on_hover = css_rgba(mix(base, palette.iris, 0.30), (alpha + 0.28).min(0.98));
+    let on_bg = css_rgba(mix(base, palette.accent, 0.22), (alpha + 0.25).min(0.95));
+    let on_hover = css_rgba(mix(base, palette.accent, 0.30), (alpha + 0.28).min(0.98));
     let row_hover = css_rgba(mix(base, palette.text, 0.13), (alpha + 0.25).min(0.95));
     // List rows use the panel tint at interaction-dependent opacity: subtle on
     // hover, strong when clicked, medium while a network's password field is
-    // open, and an iris-tinted fill for the connected row.
+    // open, and an accent-tinted fill for the connected row.
     let row_tint = palette.panel;
-    let row_hover_bg = css_rgba(palette.iris, 0.08);
+    let row_hover_bg = css_rgba(palette.accent, 0.08);
     let row_selected_bg = css_rgba(row_tint, 0.50);
     let row_clicked_bg = css_rgba(row_tint, 0.80);
-    let row_expanded_bg = css_rgba(palette.iris, 0.10);
-    let row_connected_bg = css_rgba(palette.iris, 0.20);
+    let row_expanded_bg = css_rgba(palette.accent, 0.10);
+    let row_connected_bg = css_rgba(palette.accent, 0.20);
     let scrollbar = css_rgba(palette.muted, 0.45);
-    let love = css_rgba(palette.love, 1.0);
-    let love_border = css_rgba(palette.love, 0.45);
-    let love_soft = css_rgba(palette.love, 0.15);
+    let danger = css_rgba(palette.danger, 1.0);
+    let danger_border = css_rgba(palette.danger, 0.45);
+    let danger_soft = css_rgba(palette.danger, 0.15);
     // Keep the settings surface's corners in step with the dock.
     let radius = theme.top_roundness.max(0);
     let menu_radius = MENU_RADIUS.round() as i32;
@@ -1917,10 +2155,10 @@ window.warm-moon-settings button.add-application:hover {{
     background-color: {hover};
 }}
 window.warm-moon-settings button.destructive {{
-    color: {love};
+    color: {danger};
 }}
 window.warm-moon-settings button.destructive:hover {{
-    background-color: {love_soft};
+    background-color: {danger_soft};
 }}
 window.warm-moon-settings label {{
     color: {text};
@@ -1958,13 +2196,59 @@ window.warm-moon-settings button:checked {{
     color: {base};
 }}
 window.warm-moon-settings button.suggested {{
-    background-color: {pine};
-    border-color: {pine};
+    background-color: {secondary};
+    border-color: {secondary};
     color: {base};
     font-weight: 600;
 }}
 window.warm-moon-settings button.suggested:hover {{
-    background-color: {pine_hover};
+    background-color: {secondary_hover};
+}}
+window.warm-moon-settings .preset-menu,
+window.warm-moon-settings .preset-menu button {{
+    background-image: none;
+    background-color: transparent;
+    border: 1px solid {border};
+    border-radius: 9px;
+    box-shadow: none;
+    color: {text};
+    padding: 5px 10px;
+    text-shadow: none;
+}}
+window.warm-moon-settings .preset-menu:hover,
+window.warm-moon-settings .preset-menu button:hover {{
+    background-color: {hover};
+}}
+window.warm-moon-settings .preset-menu:active,
+window.warm-moon-settings .preset-menu:checked,
+window.warm-moon-settings .preset-menu button:active,
+window.warm-moon-settings .preset-menu button:checked {{
+    background-color: {hover};
+    color: {text};
+}}
+window.warm-moon-settings .preset-arrow {{
+    color: {muted};
+}}
+window.warm-moon-settings button.advanced-toggle {{
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    border-radius: 8px;
+    box-shadow: none;
+    color: {text};
+    padding: 0;
+    text-shadow: none;
+}}
+window.warm-moon-settings button.advanced-toggle:hover {{
+    background-color: {hover_soft};
+}}
+window.warm-moon-settings button.advanced-toggle:active,
+window.warm-moon-settings button.advanced-toggle:checked {{
+    background-color: {hover_soft};
+    color: {text};
+}}
+window.warm-moon-settings .advanced-chevron {{
+    color: {muted};
 }}
 window.warm-moon-settings button.flat {{
     background-color: transparent;
@@ -2151,6 +2435,14 @@ window.warm-moon-control decoration {{
     box-shadow: none;
     padding: 16px;
 }}
+/* During the fluid reveal the drawing area behind the card paints the panel
+   surface itself; the card's own surface is restored when the reveal ends. */
+.warm-moon-calendar-card.warm-moon-fluid-card,
+.warm-moon-control-card.warm-moon-fluid-card {{
+    background-color: transparent;
+    background-image: none;
+    border-color: transparent;
+}}
 .warm-moon-control-title {{
     color: {text};
     font-size: 122%;
@@ -2259,7 +2551,7 @@ button.warm-moon-control-tab:focus {{
     padding: 1px 4px 0 4px;
 }}
 .warm-moon-control-status.error {{
-    color: {love};
+    color: {danger};
 }}
 .warm-moon-control-heading {{
     color: {muted};
@@ -2409,11 +2701,11 @@ button.warm-moon-control-action.accent {{
     border-color: {accent};
 }}
 button.warm-moon-control-action.danger {{
-    color: {love};
-    border-color: {love_border};
+    color: {danger};
+    border-color: {danger_border};
 }}
 button.warm-moon-control-action.danger:hover {{
-    background-color: {love_soft};
+    background-color: {danger_soft};
 }}
 .warm-moon-control-row button.warm-moon-control-action:hover,
 .warm-moon-control-row button.warm-moon-control-action:active {{
@@ -2489,8 +2781,8 @@ entry.warm-moon-control-entry selection {{
         row_clicked_bg = row_clicked_bg,
         row_expanded_bg = row_expanded_bg,
         row_connected_bg = row_connected_bg,
-        love = love,
-        love_border = love_border,
-        love_soft = love_soft,
+        danger = danger,
+        danger_border = danger_border,
+        danger_soft = danger_soft,
     )
 }
