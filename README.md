@@ -10,10 +10,14 @@ A replacement for EWW and Plank in [My LinuxMint-XFCE-RosePine setup](https://gi
 
 ## Showcase
 
-https://github.com/user-attachments/assets/b5eefdf0-e583-4d6e-bfd9-dc4274d66810
-https://github.com/user-attachments/assets/63f74780-4871-4401-b754-5f7960a685ef
-https://github.com/user-attachments/assets/fcea7e50-51d9-4c5c-b5bd-de5d89a31a3c
 https://github.com/user-attachments/assets/619296f0-b7c3-4cb6-b29a-59104308f621
+
+https://github.com/user-attachments/assets/b5eefdf0-e583-4d6e-bfd9-dc4274d66810
+
+https://github.com/user-attachments/assets/63f74780-4871-4401-b754-5f7960a685ef
+
+https://github.com/user-attachments/assets/fcea7e50-51d9-4c5c-b5bd-de5d89a31a3c
+
 
 ## Build and run
 
