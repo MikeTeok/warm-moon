@@ -27,9 +27,9 @@
 //! # Extra reserved space below the bar, in pixels
 //! bar_reserve_gap = 0
 //! # Overall theme colours, #rrggbb (Rosé Pine Moon defaults when omitted)
-//! theme_base = #191724
-//! theme_panel = #272533
-//! theme_border = #575279
+//! theme_base = #232136
+//! theme_panel = #2a273f
+//! theme_border = #56526e
 //! theme_text = #e0def4
 //! theme_muted = #908caa
 //! theme_accent = #c4a7e7

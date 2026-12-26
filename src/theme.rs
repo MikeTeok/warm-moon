@@ -156,10 +156,11 @@ impl ThemePreset {
                 active: hex("#ebbcba"),
             },
             ThemePreset::RosePineMoon => Palette {
-                // Moon's accents on the deep base Warm Moon has always shipped.
-                base: hex("#191724"),
-                panel: hex("#272533"),
-                border: hex("#575279"),
+                // Official Rosé Pine Moon roles: base, surface, highlight high,
+                // text, subtle, iris, pine, gold, love, foam and rose.
+                base: hex("#232136"),
+                panel: hex("#2a273f"),
+                border: hex("#56526e"),
                 text: hex("#e0def4"),
                 muted: hex("#908caa"),
                 accent: hex("#c4a7e7"),
@@ -597,6 +598,22 @@ mod tests {
                 assert_eq!(Rgba::from_hex(&color.to_hex()), Some(color));
             }
         }
+    }
+
+    #[test]
+    fn rose_pine_moon_matches_official_palette() {
+        let moon = ThemePreset::RosePineMoon.palette();
+        assert_eq!(moon.base.to_hex(), "#232136");
+        assert_eq!(moon.panel.to_hex(), "#2a273f");
+        assert_eq!(moon.border.to_hex(), "#56526e");
+        assert_eq!(moon.text.to_hex(), "#e0def4");
+        assert_eq!(moon.muted.to_hex(), "#908caa");
+        assert_eq!(moon.accent.to_hex(), "#c4a7e7");
+        assert_eq!(moon.secondary.to_hex(), "#3e8fb0");
+        assert_eq!(moon.highlight.to_hex(), "#f6c177");
+        assert_eq!(moon.danger.to_hex(), "#eb6f92");
+        assert_eq!(moon.info.to_hex(), "#9ccfd8");
+        assert_eq!(moon.active.to_hex(), "#ea9a97");
     }
 
     #[test]
