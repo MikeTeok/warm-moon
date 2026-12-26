@@ -539,7 +539,7 @@ fn shadow_ring(
 }
 
 /// Clears the bar's shadow window to fully transparent before its shadows are
-/// painted. The dock layer windows are ARGB, so the gaps between three short
+/// painted. The dock layer windows are ARGB, so the gaps between separated
 /// bars show whatever is behind them.
 pub fn clear_bar_shadow(cr: &cairo::Context) {
     cr.set_operator(cairo::Operator::Source);

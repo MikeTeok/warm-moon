@@ -6,6 +6,7 @@
 //! dock's own pages under **Dock**, the top bar's under **Bar**, and the
 //! overall theme editor under **Shell**.
 
+use crate::bar::{BarLayout, BarLayoutPreset};
 use crate::config::Config;
 use crate::launcher::{load_icon, Launcher};
 use crate::theme::{DockTheme, Palette, PaletteKey, Rgba, ThemePreset};
@@ -71,7 +72,7 @@ fn reshape_shell_windows() {
             apply_window_shape(window);
         }
     });
-    crate::calendar::refresh_shape();
+    crate::bar::refresh_shape();
 }
 
 /// Adds Warm Moon's context-menu styling and clips the popup window to the
@@ -1147,6 +1148,7 @@ fn apply_palette(st: &Rc<RefCell<State>>, area: &gtk::DrawingArea, config: &Rc<R
     area.queue_draw();
     crate::bar::refresh_theme(&theme);
     crate::control::refresh_theme(palette);
+    crate::volume_popup::refresh_theme(palette);
 }
 
 #[derive(Clone, Copy)]
@@ -1161,49 +1163,132 @@ enum AnimField {
     Fade,
 }
 
-/// Bar settings: the bar's height and its spacing from the screen edges.
+/// Bar settings: built-in layout presets at the top, with every individual
+/// layout, spacing, size and reserve control under an Advanced disclosure.
 fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
     let (scroll, page) = settings_page();
+    let guard = Rc::new(Cell::new(false));
+    let initial = BarLayout::from_config(&config.borrow());
+    let BarLayout {
+        split,
+        height,
+        radius,
+        shadow,
+        vertical_gap: vertical,
+        horizontal_gap: horizontal,
+        reserve,
+        reserve_gap,
+    } = initial;
 
-    let (split, height, radius, shadow, vertical, horizontal, reserve, reserve_gap) = {
-        let config = config.borrow();
-        (
-            config.bar_split.unwrap_or(false),
-            config
-                .bar_height
-                .unwrap_or(f64::from(crate::bar::DEFAULT_HEIGHT))
-                .round()
-                .clamp(
-                    f64::from(crate::bar::MIN_HEIGHT),
-                    f64::from(crate::bar::MAX_HEIGHT),
-                ),
-            config
-                .bar_radius
-                .unwrap_or(crate::bar::DEFAULT_RADIUS)
-                .round()
-                .clamp(0.0, crate::bar::MAX_RADIUS),
-            config.bar_shadow.unwrap_or(true),
-            config.bar_vertical_gap.unwrap_or(0.0).round().max(0.0),
-            config.bar_horizontal_gap.unwrap_or(0.0).round().max(0.0),
-            config.bar_reserve.unwrap_or(true),
-            config.bar_reserve_gap.unwrap_or(0.0).round().max(0.0),
-        )
+    // --- Layout preset dropdown ------------------------------------------
+    let preset_menu = gtk::Menu::new();
+    theme_menu(&preset_menu);
+    let items: Rc<Vec<(Option<BarLayoutPreset>, gtk::RadioMenuItem)>> = Rc::new({
+        let mut list = Vec::new();
+        let mut first: Option<gtk::RadioMenuItem> = None;
+        for preset in BarLayoutPreset::ALL
+            .into_iter()
+            .map(Some)
+            .chain(std::iter::once(None))
+        {
+            let text = preset.map(BarLayoutPreset::label).unwrap_or("Custom");
+            let item = match &first {
+                Some(group) => gtk::RadioMenuItem::with_label_from_widget(group, Some(text)),
+                None => gtk::RadioMenuItem::with_label(text),
+            };
+            if first.is_none() {
+                first = Some(item.clone());
+            }
+            preset_menu.append(&item);
+            list.push((preset, item));
+        }
+        list
+    });
+    let matched = BarLayoutPreset::matching(initial);
+    for (preset, item) in items.iter() {
+        if *preset == matched {
+            item.set_active(true);
+            break;
+        }
+    }
+    preset_menu.show_all();
+    let current_label = gtk::Label::new(Some(
+        matched.map(BarLayoutPreset::label).unwrap_or("Custom"),
+    ));
+    current_label.set_xalign(1.0);
+    let preset_ui = BarPresetUi {
+        label: current_label.clone(),
+        items: items.clone(),
+        guard: guard.clone(),
+    };
+
+    let preset_button = gtk::MenuButton::new();
+    preset_button.set_use_popover(false);
+    preset_button.set_popup(Some(&preset_menu));
+    gtk::prelude::MenuButtonExt::set_direction(&preset_button, gtk::ArrowType::Down);
+    preset_button.set_valign(gtk::Align::Center);
+    preset_button.style_context().add_class("preset-menu");
+    let preset_button_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    preset_button_box.pack_start(&current_label, false, false, 0);
+    let preset_arrow =
+        gtk::Image::from_icon_name(Some("pan-down-symbolic"), gtk::IconSize::Button);
+    preset_arrow.style_context().add_class("preset-arrow");
+    preset_button_box.pack_start(&preset_arrow, false, false, 0);
+    preset_button.add(&preset_button_box);
+
+    let preset_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    preset_row.set_margin_top(10);
+    preset_row.set_margin_bottom(11);
+    preset_row.set_margin_start(14);
+    preset_row.set_margin_end(14);
+    let preset_text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let preset_title = gtk::Label::new(Some("Layout preset"));
+    preset_title.set_xalign(0.0);
+    preset_title.style_context().add_class("row-title");
+    preset_text.pack_start(&preset_title, false, false, 0);
+    let preset_sub = gtk::Label::new(Some("Choose a ready-made bar layout"));
+    preset_sub.set_xalign(0.0);
+    preset_sub.set_line_wrap(true);
+    preset_sub.style_context().add_class("subtitle");
+    preset_text.pack_start(&preset_sub, false, false, 0);
+    preset_row.pack_start(&preset_text, true, true, 0);
+    preset_row.pack_end(&preset_button, false, false, 0);
+    page.pack_start(
+        &group("BAR", vec![preset_row.upcast()]),
+        false,
+        false,
+        0,
+    );
+
+    let sync_ui = {
+        let config = config.clone();
+        let preset_ui = preset_ui.clone();
+        move || {
+            let layout = BarLayout::from_config(&config.borrow());
+            preset_ui.sync(layout);
+        }
     };
 
     let (split_row, split_switch) = switch_setting(
-        "Three short bars",
-        "Separate workspace, clock and status bars with gaps; off is one full-width bar",
+        "Separated bars",
+        "Separate workspace, music, clock and status bars with gaps; off is one full-width bar",
         split,
     );
     {
         let config = config.clone();
+        let guard = guard.clone();
+        let sync_ui = sync_ui.clone();
         split_switch.connect_state_set(move |_switch, active| {
+            if guard.get() {
+                return glib::Propagation::Proceed;
+            }
             {
                 let mut config = config.borrow_mut();
                 config.bar_split = Some(active);
                 config.store();
             }
             crate::bar::set_split(active);
+            sync_ui();
             glib::Propagation::Proceed
         });
     }
@@ -1221,8 +1306,13 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
     );
     {
         let config = config.clone();
+        let guard = guard.clone();
+        let sync_ui = sync_ui.clone();
         let height_label = height_label.clone();
         height_scale.connect_value_changed(move |scale| {
+            if guard.get() {
+                return;
+            }
             let value = scale.value().round();
             height_label.set_text(&format!("{value:.0} px"));
             {
@@ -1231,6 +1321,7 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
                 config.store();
             }
             crate::bar::set_height(value as i32);
+            sync_ui();
         });
     }
 
@@ -1247,8 +1338,13 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
     );
     {
         let config = config.clone();
+        let guard = guard.clone();
+        let sync_ui = sync_ui.clone();
         let radius_label = radius_label.clone();
         radius_scale.connect_value_changed(move |scale| {
+            if guard.get() {
+                return;
+            }
             let value = scale.value().round();
             radius_label.set_text(&format!("{value:.0} px"));
             {
@@ -1257,6 +1353,7 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
                 config.store();
             }
             crate::bar::set_radius(value);
+            sync_ui();
         });
     }
 
@@ -1267,13 +1364,19 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
     );
     {
         let config = config.clone();
+        let guard = guard.clone();
+        let sync_ui = sync_ui.clone();
         shadow_switch.connect_state_set(move |_switch, active| {
+            if guard.get() {
+                return glib::Propagation::Proceed;
+            }
             {
                 let mut config = config.borrow_mut();
                 config.bar_shadow = Some(active);
                 config.store();
             }
             crate::bar::set_shadow(active);
+            sync_ui();
             glib::Propagation::Proceed
         });
     }
@@ -1290,8 +1393,13 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
     reserve_gap_scale.set_sensitive(reserve);
     {
         let config = config.clone();
+        let guard = guard.clone();
+        let sync_ui = sync_ui.clone();
         let reserve_gap_label = reserve_gap_label.clone();
         reserve_gap_scale.connect_value_changed(move |scale| {
+            if guard.get() {
+                return;
+            }
             let value = scale.value().round();
             reserve_gap_label.set_text(&format!("{value:.0} px"));
             {
@@ -1300,6 +1408,7 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
                 config.store();
             }
             crate::bar::set_reserve_gap(value as i32);
+            sync_ui();
         });
     }
 
@@ -1310,8 +1419,13 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
     );
     {
         let config = config.clone();
+        let guard = guard.clone();
+        let sync_ui = sync_ui.clone();
         let reserve_gap_scale = reserve_gap_scale.clone();
         reserve_switch.connect_state_set(move |_switch, active| {
+            if guard.get() {
+                return glib::Propagation::Proceed;
+            }
             {
                 let mut config = config.borrow_mut();
                 config.bar_reserve = Some(active);
@@ -1319,6 +1433,7 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
             }
             reserve_gap_scale.set_sensitive(active);
             crate::bar::set_reserve(active);
+            sync_ui();
             glib::Propagation::Proceed
         });
     }
@@ -1334,8 +1449,13 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
     );
     {
         let config = config.clone();
+        let guard = guard.clone();
+        let sync_ui = sync_ui.clone();
         let vertical_label = vertical_label.clone();
         vertical_scale.connect_value_changed(move |scale| {
+            if guard.get() {
+                return;
+            }
             let value = scale.value().round();
             vertical_label.set_text(&format!("{value:.0} px"));
             let horizontal = {
@@ -1345,6 +1465,7 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
                 config.bar_horizontal_gap.unwrap_or(0.0).round().max(0.0)
             };
             crate::bar::set_gaps(value as i32, horizontal as i32);
+            sync_ui();
         });
     }
 
@@ -1359,8 +1480,13 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
     );
     {
         let config = config.clone();
+        let guard = guard.clone();
+        let sync_ui = sync_ui.clone();
         let horizontal_label = horizontal_label.clone();
         horizontal_scale.connect_value_changed(move |scale| {
+            if guard.get() {
+                return;
+            }
             let value = scale.value().round();
             horizontal_label.set_text(&format!("{value:.0} px"));
             let vertical = {
@@ -1370,31 +1496,170 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
                 config.bar_vertical_gap.unwrap_or(0.0).round().max(0.0)
             };
             crate::bar::set_gaps(vertical as i32, value as i32);
+            sync_ui();
         });
     }
 
-    let rows: Vec<gtk::Widget> = vec![
-        split_row.upcast(),
-        height_row.upcast(),
-        radius_row.upcast(),
-        shadow_row.upcast(),
-        vertical_row.upcast(),
-        horizontal_row.upcast(),
-        reserve_row.upcast(),
-        reserve_gap_row.upcast(),
+    // --- Advanced bar details --------------------------------------------
+    let details = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let all_rows: [gtk::Box; 8] = [
+        split_row,
+        height_row,
+        radius_row,
+        shadow_row,
+        vertical_row,
+        horizontal_row,
+        reserve_row,
+        reserve_gap_row,
     ];
-    page.pack_start(&group("BAR", rows), false, false, 0);
+    for (index, row) in all_rows.into_iter().enumerate() {
+        if index > 0 {
+            details.pack_start(&hairline(), false, false, 0);
+        }
+        details.pack_start(&row, false, false, 0);
+    }
+
+    let advanced_card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    advanced_card.style_context().add_class("group");
+    let advanced_button = gtk::Button::new();
+    advanced_button.style_context().add_class("advanced-toggle");
+    let advanced_line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    advanced_line.set_margin_top(10);
+    advanced_line.set_margin_bottom(11);
+    advanced_line.set_margin_start(14);
+    advanced_line.set_margin_end(14);
+    let advanced_text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let advanced_title = gtk::Label::new(Some("Advanced"));
+    advanced_title.set_xalign(0.0);
+    advanced_title.style_context().add_class("row-title");
+    advanced_text.pack_start(&advanced_title, false, false, 0);
+    let advanced_sub =
+        gtk::Label::new(Some("Adjust split, size, spacing, corners and screen space"));
+    advanced_sub.set_xalign(0.0);
+    advanced_sub.set_line_wrap(true);
+    advanced_sub.style_context().add_class("subtitle");
+    advanced_text.pack_start(&advanced_sub, false, false, 0);
+    advanced_line.pack_start(&advanced_text, true, true, 0);
+    let advanced_arrow =
+        gtk::Image::from_icon_name(Some("pan-end-symbolic"), gtk::IconSize::Button);
+    advanced_arrow.set_valign(gtk::Align::Center);
+    advanced_arrow.style_context().add_class("advanced-chevron");
+    advanced_line.pack_end(&advanced_arrow, false, false, 0);
+    advanced_button.add(&advanced_line);
+
+    let revealer = gtk::Revealer::new();
+    revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+    revealer.set_transition_duration(180);
+    revealer.set_reveal_child(false);
+    revealer.add(&details);
+
+    let expanded = Rc::new(Cell::new(false));
+    {
+        let revealer = revealer.clone();
+        let advanced_arrow = advanced_arrow.clone();
+        let expanded = expanded.clone();
+        advanced_button.connect_clicked(move |_| {
+            let open = !expanded.get();
+            expanded.set(open);
+            revealer.set_reveal_child(open);
+            advanced_arrow.set_from_icon_name(
+                Some(if open {
+                    "pan-down-symbolic"
+                } else {
+                    "pan-end-symbolic"
+                }),
+                gtk::IconSize::Button,
+            );
+        });
+    }
+
+    advanced_card.pack_start(&advanced_button, false, false, 0);
+    advanced_card.pack_start(&revealer, false, false, 0);
+    let advanced_wrapper = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    advanced_wrapper.set_margin_bottom(20);
+    advanced_wrapper.pack_start(&group_title("BAR DETAILS"), false, false, 0);
+    advanced_wrapper.pack_start(&advanced_card, false, false, 0);
+    page.pack_start(&advanced_wrapper, false, false, 0);
+
+    // Preset handlers update every control and apply the full layout live.
+    for (preset, item) in items.iter() {
+        let preset = *preset;
+        let config = config.clone();
+        let preset_ui = preset_ui.clone();
+        let split_switch = split_switch.clone();
+        let height_scale = height_scale.clone();
+        let height_label = height_label.clone();
+        let radius_scale = radius_scale.clone();
+        let radius_label = radius_label.clone();
+        let shadow_switch = shadow_switch.clone();
+        let reserve_switch = reserve_switch.clone();
+        let reserve_gap_scale = reserve_gap_scale.clone();
+        let reserve_gap_label = reserve_gap_label.clone();
+        let vertical_scale = vertical_scale.clone();
+        let vertical_label = vertical_label.clone();
+        let horizontal_scale = horizontal_scale.clone();
+        let horizontal_label = horizontal_label.clone();
+        item.connect_toggled(move |item| {
+            if preset_ui.guard.get() || !item.is_active() {
+                return;
+            }
+            match preset {
+                Some(preset) => {
+                    let layout = preset.layout();
+                    {
+                        let mut cfg = config.borrow_mut();
+                        layout.apply_to(&mut cfg);
+                        cfg.store();
+                    }
+                    crate::bar::set_height(layout.height as i32);
+                    crate::bar::set_shadow(layout.shadow);
+                    crate::bar::set_reserve(layout.reserve);
+                    crate::bar::set_reserve_gap(layout.reserve_gap as i32);
+                    crate::bar::set_split(layout.split);
+                    crate::bar::set_radius(layout.radius);
+                    crate::bar::set_gaps(layout.vertical_gap as i32, layout.horizontal_gap as i32);
+
+                    preset_ui.guard.set(true);
+                    split_switch.set_active(layout.split);
+                    shadow_switch.set_active(layout.shadow);
+                    reserve_switch.set_active(layout.reserve);
+                    height_scale.set_value(layout.height);
+                    height_label.set_text(&format!("{:.0} px", layout.height));
+                    radius_scale.set_value(layout.radius);
+                    radius_label.set_text(&format!("{:.0} px", layout.radius));
+                    vertical_scale.set_value(layout.vertical_gap);
+                    vertical_label.set_text(&format!("{:.0} px", layout.vertical_gap));
+                    horizontal_scale.set_value(layout.horizontal_gap);
+                    horizontal_label.set_text(&format!("{:.0} px", layout.horizontal_gap));
+                    reserve_gap_scale.set_value(layout.reserve_gap);
+                    reserve_gap_label.set_text(&format!("{:.0} px", layout.reserve_gap));
+                    reserve_gap_scale.set_sensitive(layout.reserve);
+                    preset_ui.guard.set(false);
+                    preset_ui.label.set_text(preset.label());
+                }
+                None => {
+                    let layout = BarLayout::from_config(&config.borrow());
+                    if BarLayoutPreset::matching(layout).is_some() {
+                        // Clicking "Custom" while a preset is active snaps
+                        // back to that preset.
+                        preset_ui.sync(layout);
+                    } else {
+                        preset_ui.guard.set(true);
+                        preset_ui.label.set_text("Custom");
+                        preset_ui.guard.set(false);
+                    }
+                }
+            }
+        });
+    }
+
     page.pack_start(
         &muted_label(
-            "Applied live. Height sets the bar's size; the workspace dots, \
-             status glyphs and clock text scale with it. Three short bars uses \
-             separate rounded pills for the workspace dots, clock and status \
-             glyphs; the status pill expands leftwards when logout and reboot \
-             slide out of the shutdown button. Corner radius and shadow are \
-             drawn by Warm Moon itself. Gaps are measured from the screen \
-             edges. Reserving space uses an EWMH strut, so it survives a \
-             window manager restart; reserve gap adds to the space below the \
-             bar.",
+            "Presets apply live across the bar. Expand Advanced to tune the \
+             split pills, height, corners, shadow, edge gaps and reserved \
+             screen space individually; changing any of them switches the \
+             preset to Custom. Reserve gap adds space below the bar that \
+             maximised windows leave, using an EWMH strut.",
         ),
         false,
         false,
@@ -1402,6 +1667,31 @@ fn bar_page(config: &Rc<RefCell<Config>>) -> gtk::ScrolledWindow {
     );
 
     scroll
+}
+
+#[derive(Clone)]
+struct BarPresetUi {
+    label: gtk::Label,
+    items: Rc<Vec<(Option<BarLayoutPreset>, gtk::RadioMenuItem)>>,
+    guard: Rc<Cell<bool>>,
+}
+
+impl BarPresetUi {
+    /// Reflects the current bar layout as a matching preset (or Custom)
+    /// without firing the menu handlers.
+    fn sync(&self, layout: BarLayout) {
+        let matched = BarLayoutPreset::matching(layout);
+        self.label
+            .set_text(matched.map(BarLayoutPreset::label).unwrap_or("Custom"));
+        self.guard.set(true);
+        for (preset, item) in self.items.iter() {
+            if *preset == matched {
+                item.set_active(true);
+                break;
+            }
+        }
+        self.guard.set(false);
+    }
 }
 
 fn animation_page(
@@ -2377,6 +2667,11 @@ window.warm-moon-calendar decoration {{
     border-radius: {radius}px;
     box-shadow: none;
     padding: 10px;
+}}
+/* The embedded calendar sits over the panel the bar paints itself. */
+.warm-moon-calendar-content {{
+    background-color: transparent;
+    padding: 6px 12px 10px 12px;
 }}
 .warm-moon-calendar-title {{
     color: {text};

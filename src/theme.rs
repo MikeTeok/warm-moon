@@ -75,13 +75,13 @@ pub struct Palette {
     pub accent: Rgba,
     /// Secondary accent: connection glyphs and suggested actions.
     pub secondary: Rgba,
-    /// Highlight: volume glyph and highlighted workspace dot.
+    /// Highlight: volume glyph and hover accent.
     pub highlight: Rgba,
     /// Danger: shutdown glyph, errors and destructive actions.
     pub danger: Rgba,
     /// Info: logout glyph.
     pub info: Rgba,
-    /// Active-workspace dot and focused-app glow.
+    /// Active-workspace dot, its hover halo and the focused-app glow.
     pub active: Rgba,
 }
 
@@ -357,7 +357,12 @@ impl Default for DockTheme {
             indicator_size: 5.0,
             icon_shadow_size: 1.0,
             fade_opacity: 1.0,
-            badge_color: Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+            badge_color: Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            },
 
             urgent_bounce_height: 5.0 / 3.0,
             launch_bounce_height: 0.625,

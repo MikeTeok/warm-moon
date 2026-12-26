@@ -16,7 +16,7 @@
 //! bar_horizontal_gap = 0
 //! # Height of the top bar, in pixels; its contents scale with it
 //! bar_height = 34
-//! # Split the top bar into three short bars: workspace, clock and status
+//! # Split the top bar into separated bars: workspace, music, clock and status
 //! bar_split = false
 //! # Corner radius of the top bar and its shadow, in pixels
 //! bar_radius = 12
@@ -69,8 +69,9 @@ pub struct Config {
     /// Height of the top bar in pixels. The bar's dots, glyphs and clock scale
     /// with it.
     pub bar_height: Option<f64>,
-    /// Whether the top bar is split into three short bars: workspace dots,
-    /// clock and status glyphs, each with its own rounded background.
+    /// Whether the top bar is split into separated bars: workspace dots,
+    /// optional music pill, clock and status glyphs, each with its own rounded
+    /// background.
     pub bar_split: Option<bool>,
     /// Corner radius of the top bar and its shadow in pixels.
     pub bar_radius: Option<f64>,
@@ -329,7 +330,7 @@ impl Config {
             text.push_str(&format!("bar_height = {:.0}\n", height));
         }
         if let Some(split) = self.bar_split {
-            text.push_str("# Split the top bar into three short bars: workspace, clock and status.\n");
+            text.push_str("# Split the top bar into separated bars: workspace, music, clock and status.\n");
             text.push_str(&format!("bar_split = {split}\n"));
         }
         if let Some(radius) = self.bar_radius {

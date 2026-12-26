@@ -16,13 +16,16 @@ mod calendar;
 mod config;
 mod control;
 mod fluid;
+mod global_input;
 mod layout;
 mod launcher;
+mod music;
 mod prefs;
 mod render;
 mod settings;
 mod shape;
 mod theme;
+mod volume_popup;
 mod window;
 mod x11wm;
 
@@ -81,6 +84,7 @@ fn main() {
     // The bar shares the shell process with the docks. Keep it alive until
     // gtk::main() returns.
     let _bar = bar::Bar::new(wm.clone());
+    volume_popup::start(wm);
 
     gtk::main();
 }

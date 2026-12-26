@@ -5,10 +5,14 @@
 //! "running" indicator), raising/focusing an existing window instead of
 //! starting a second instance, and closing an application's windows.
 
+use gtk::glib;
+use std::rc::Rc;
+use std::time::Duration;
 use x11rb::connection::Connection;
+use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ClientMessageData, ClientMessageEvent, ConfigureWindowAux, ConnectionExt,
-    EventMask, PropMode, StackMode, Window, CLIENT_MESSAGE_EVENT,
+    Atom, AtomEnum, ClientMessageData, ClientMessageEvent, ClipOrdering, ConfigureWindowAux,
+    ConnectionExt, EventMask, PropMode, Rectangle, StackMode, Window, CLIENT_MESSAGE_EVENT,
 };
 use x11rb::properties::WmClass;
 use x11rb::rust_connection::RustConnection;
@@ -436,6 +440,121 @@ impl WindowManager {
             .into_iter()
             .rev()
             .find(|win| self.window_name(*win).as_deref() == Some(title))
+    }
+
+    /// All managed client windows whose title is `title`.
+    fn clients_by_title(&self, title: &str) -> Vec<Window> {
+        let mut found = Vec::new();
+        if let Some(atom) = self.atom(b"_NET_CLIENT_LIST") {
+            if let Some(reply) = self
+                .conn
+                .get_property(false, self.root, atom, AtomEnum::WINDOW, 0, u32::MAX)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+            {
+                if let Some(clients) = reply.value32() {
+                    for win in clients {
+                        if self.window_name(win).as_deref() == Some(title) {
+                            found.push(win);
+                        }
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            // Fallback: walk root children and their reparented clients.
+            if let Some(tree) = self
+                .conn
+                .query_tree(self.root)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+            {
+                for win in tree.children {
+                    if self.window_name(win).as_deref() == Some(title) {
+                        found.push(win);
+                        continue;
+                    }
+                    if let Some(sub) = self
+                        .conn
+                        .query_tree(win)
+                        .ok()
+                        .and_then(|cookie| cookie.reply().ok())
+                    {
+                        for child in sub.children {
+                            if self.window_name(child).as_deref() == Some(title) {
+                                found.push(child);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    /// Makes the window manager's reparenting frame around every window
+    /// titled `title` ignore all input, without clipping the client itself.
+    ///
+    /// On xfwm4 every managed client sits inside a separate frame window. The
+    /// frame copies the client's bounding shape but keeps its own full input
+    /// region, so a large transparent client (the bar shadow) still has a
+    /// full-size frame swallowing clicks. Giving the frame an off-screen 1x1
+    /// input region makes the whole frame click-through while the client's
+    /// own shapes and painted shadow stay intact.
+    pub fn clear_frame_input(&self, title: &str) -> bool {
+        let mut shaped_any = false;
+        for client in self.clients_by_title(title) {
+            let parent = self
+                .conn
+                .query_tree(client)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .map(|reply| reply.parent);
+            let Some(frame) = parent else {
+                continue;
+            };
+            if frame == 0 || frame == self.root {
+                continue;
+            }
+            let rect = Rectangle {
+                x: -100,
+                y: -100,
+                width: 1,
+                height: 1,
+            };
+            if let Ok(cookie) = self.conn.shape_rectangles(
+                shape::SO::SET,
+                shape::SK::INPUT,
+                ClipOrdering::UNSORTED,
+                frame,
+                0,
+                0,
+                &[rect],
+            ) {
+                if cookie.check().is_ok() {
+                    shaped_any = true;
+                }
+            }
+        }
+        let _ = self.conn.flush();
+        shaped_any
+    }
+
+    /// Retries [`clear_frame_input`](Self::clear_frame_input) shortly after a
+    /// shadow window maps, giving the window manager time to create its frame.
+    pub fn clear_frame_input_soon(self: &Rc<Self>, title: &'static str) {
+        let wm = Rc::clone(self);
+        let mut tries = 0_u32;
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            tries += 1;
+            if wm.clear_frame_input(title) || tries >= 30 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
     }
 
     /// Reserves `height` pixels at the top of the screen for the window whose

@@ -31,6 +31,12 @@ use pango::EllipsizeMode;
 
 const PANEL_WIDTH: i32 = 440;
 const PANEL_HEIGHT: i32 = 552;
+/// Small rounded pill the standalone control center collapses into before
+/// fading away. Unlike the bar-embedded panels there is no pill underneath it
+/// in this window to hand over to, so the closed shape must not be a wide thin
+/// bar of empty background.
+const CLOSED_WIDTH: f64 = 44.0;
+const CLOSED_HEIGHT: f64 = 12.0;
 /// Room around the panel for its drop shadow, the same reach as the bar/dock.
 const SHADOW_PAD: i32 = crate::layout::SHADOW as i32;
 /// Extra transparent room on the shadow window's right and bottom. The shadow
@@ -43,7 +49,7 @@ const SHADOW_SLOP: i32 = 16;
 /// Fluid slide timing for the section tabs.
 const TAB_SLIDE_MS: f64 = 380.0;
 
-const SECTIONS: [Section; 3] = [Section::Network, Section::Bluetooth, Section::Sound];
+const SECTIONS: [Section; 3] = [Section::Network, Section::Sound, Section::Bluetooth];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
@@ -71,6 +77,16 @@ thread_local! {
 struct ControlView {
     window: gtk::Window,
     shadow_window: gtk::Window,
+    /// The card and shadow canvas, kept so a collapse can redraw them frame
+    /// by frame while the same fluid reveal reverses.
+    card: gtk::Box,
+    shadow_area: gtk::DrawingArea,
+    reveal: Rc<RefCell<FluidReveal>>,
+    radius: f64,
+    /// Whether the closing animation has been requested.
+    closing: Cell<bool>,
+    /// Whether a reveal frame ticker is currently driving this view.
+    animating: Cell<bool>,
     stack: gtk::Stack,
     tabs: Vec<(Section, gtk::Button)>,
     tabs_box: gtk::Box,
@@ -115,10 +131,24 @@ pub fn refresh_theme(palette: Palette) {
     });
 }
 
-/// Closes the control center if it is open. Returns whether one was closed.
+/// Closes the control center if it is open, reversing the same liquid reveal
+/// that opened it and hiding the windows once it has settled back into the
+/// compact capsule. Returns whether a control center was closing.
 pub fn close() -> bool {
+    let view = CONTROL.with(|slot| slot.borrow().as_ref().cloned());
+    match view {
+        Some(view) => request_close(&view),
+        None => false,
+    }
+}
+
+/// Removes the control center immediately, cancelling any in-progress reveal.
+/// Used when another section is opened in its place.
+fn close_now() -> bool {
     let old = CONTROL.with(|slot| slot.borrow_mut().take());
     if let Some(view) = old {
+        view.closing.set(true);
+        view.animating.set(false);
         view.shadow_window.hide();
         view.window.hide();
         true
@@ -127,21 +157,127 @@ pub fn close() -> bool {
     }
 }
 
+/// Starts the closing collapse for one specific view if it still owns the
+/// control center. Window focus-out and Escape use this instead of `close` so
+/// a late signal from an old, replaced window can never close a newer panel.
+fn request_close(view: &Rc<ControlView>) -> bool {
+    if view.closing.get() {
+        return true;
+    }
+    let current = CONTROL.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|active| Rc::ptr_eq(active, view))
+    });
+    if !current {
+        return false;
+    }
+    view.closing.set(true);
+    // Restore the fluid card class and keep children visible; the collapse
+    // ticker fades them with the shrinking reveal frame, just like opening.
+    fluid::prepare_card(&view.card);
+    view.reveal.borrow_mut().set_open(false);
+    view.card.queue_draw();
+    view.shadow_area.queue_draw();
+    start_reveal_ticker(view);
+    true
+}
+
+/// Removes a finished collapse from view and forgets the control center.
+fn finish_control_close(view: &Rc<ControlView>) {
+    CONTROL.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|active| Rc::ptr_eq(active, view))
+        {
+            slot.take();
+        }
+    });
+    view.shadow_window.hide();
+    view.window.hide();
+}
+
 /// Opens the control center under the clicked glyph, on `section`, or closes
 /// it when the same section is already showing.
 pub fn toggle(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     let same = CONTROL.with(|slot| {
         slot.borrow()
             .as_ref()
-            .map(|view| view.section.get() == section)
+            .map(|view| !view.closing.get() && view.section.get() == section)
             .unwrap_or(false)
     });
     if same {
         close();
         return;
     }
-    close();
+    close_now();
     open(anchor, pointing, section);
+}
+
+/// Drives the control center's liquid reveal while it is opening or collapsing.
+/// It stops once the panel has settled open (leaving the CSS surface in place)
+/// or hidden the panel after a collapse, and is restarted when a new motion
+/// begins so the springs reverse from wherever they currently are.
+fn start_reveal_ticker(view: &Rc<ControlView>) {
+    if view.animating.replace(true) {
+        return;
+    }
+    let weak = Rc::downgrade(view);
+    view.card.clone().add_tick_callback(move |_widget, _clock| {
+        let Some(view) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if !view.window.is_visible() {
+            view.animating.set(false);
+            return glib::ControlFlow::Break;
+        }
+        let now = Instant::now();
+        let (t, done, opens) = {
+            let reveal = view.reveal.borrow();
+            (
+                reveal.progress(now),
+                reveal.is_done(now),
+                reveal.opens(),
+            )
+        };
+        // A standalone collapse is over as soon as the height spring reaches
+        // the closed pill; by then the liquid surface has faded to alpha 0.
+        // Waiting for the invisible wobble springs to damp would leave the
+        // thin closed shape frozen on screen for another second.
+        if !opens && t <= 0.0 {
+            view.animating.set(false);
+            finish_control_close(&view);
+            return glib::ControlFlow::Break;
+        }
+        if done && !opens {
+            view.animating.set(false);
+            finish_control_close(&view);
+            return glib::ControlFlow::Break;
+        }
+        fluid::set_card_progress(&view.card, t);
+        {
+            let reveal = view.reveal.borrow();
+            if let Some(panel_gdk) = view.window.window() {
+                if let Some(geometry) = fluid::overlay_geometry(
+                    &view.window,
+                    &view.card,
+                    view.radius,
+                    reveal.anchor_root_x(),
+                ) {
+                    reveal.apply_shape(&panel_gdk, geometry, now);
+                }
+            }
+        }
+        view.card.queue_draw();
+        view.shadow_area.queue_draw();
+        if done && opens {
+            fluid::settle_card(&view.card);
+            view.animating.set(false);
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
 }
 
 /// Rectangle of one tab in the tab canvas's coordinates.
@@ -217,7 +353,8 @@ impl TabFlow {
         let distance = (rect.center_x() - shape.center_x()).abs();
         self.from = shape;
         self.to = rect;
-        self.duration_ms = (TAB_SLIDE_MS + distance * 0.35).clamp(TAB_SLIDE_MS, TAB_SLIDE_MS + 90.0);
+        self.duration_ms =
+            (TAB_SLIDE_MS + distance * 0.35).clamp(TAB_SLIDE_MS, TAB_SLIDE_MS + 90.0);
         self.start = Some(now);
         true
     }
@@ -414,11 +551,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         .unwrap_or_default();
     let radius = f64::from(theme.top_roundness.max(0));
     let palette = Rc::new(RefCell::new(theme.palette));
-    let shadow_alpha = theme
-        .fill_end
-        .a
-        .min(Config::load().opacity)
-        .clamp(0.0, 1.0);
+    let shadow_alpha = theme.fill_end.a.min(Config::load().opacity).clamp(0.0, 1.0);
     let anchor_root_x = f64::from(bar_x + pointing.x() + pointing.width() / 2);
     let reveal = Rc::new(RefCell::new(FluidReveal::new(
         anchor_root_x,
@@ -430,6 +563,10 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
             accent: theme.palette.accent,
             border: (theme.line_width > 0).then_some(theme.palette.border),
             border_width: f64::from(theme.line_width.max(0)),
+            closed_height: CLOSED_HEIGHT,
+            closed_width: CLOSED_WIDTH,
+            closed_radius: None,
+            closed_alpha: 0.0,
         },
     )));
 
@@ -485,15 +622,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         let reveal = reveal.clone();
         shadow_area.connect_draw(move |area, cr| {
             let alpha = shadow_alpha * reveal.borrow().shadow_factor(Instant::now());
-            draw_control_shadow(
-                area,
-                cr,
-                &window,
-                &card,
-                &shadow_window,
-                radius,
-                alpha,
-            );
+            draw_control_shadow(area, cr, &window, &card, &shadow_window, radius, alpha);
             glib::Propagation::Proceed
         });
     }
@@ -506,12 +635,9 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         card.connect_draw(move |card, cr| {
             let now = Instant::now();
             let reveal = reveal.borrow();
-            if let Some(geometry) = fluid::overlay_geometry(
-                &window,
-                card,
-                radius,
-                reveal.anchor_root_x(),
-            ) {
+            if let Some(geometry) =
+                fluid::overlay_geometry(&window, card, radius, reveal.anchor_root_x())
+            {
                 reveal.draw_overlay(cr, geometry, now);
             }
             glib::Propagation::Proceed
@@ -602,10 +728,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let titles = gtk::Box::new(gtk::Orientation::Vertical, 1);
     let title = text_label("Control Center", "warm-moon-control-title");
-    let subtitle = text_label(
-        "Network, devices and sound",
-        "warm-moon-control-subtitle",
-    );
+    let subtitle = text_label("Network, sound and devices", "warm-moon-control-subtitle");
     titles.pack_start(&title, false, false, 0);
     titles.pack_start(&subtitle, false, false, 0);
     header.pack_start(&titles, true, true, 0);
@@ -620,23 +743,18 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     close_button
         .style_context()
         .add_class("warm-moon-control-close");
-    close_button.connect_clicked(|_| {
-        close();
-    });
     header.pack_end(&close_button, false, false, 0);
     card.pack_start(&header, false, false, 0);
 
     // --- Quick toggles ----------------------------------------------------
     let tiles = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     tiles.set_homogeneous(true);
-    let (wifi_tile, wifi_tile_state) =
-        quick_tile("network-wireless-symbolic", "Wi-Fi");
+    let (wifi_tile, wifi_tile_state) = quick_tile("network-wireless-symbolic", "Wi-Fi");
     let (bt_tile, bt_tile_state) = quick_tile("bluetooth-symbolic", "Bluetooth");
-    let (sound_tile, sound_tile_state) =
-        quick_tile("audio-volume-high-symbolic", "Sound");
+    let (sound_tile, sound_tile_state) = quick_tile("audio-volume-high-symbolic", "Sound");
     tiles.pack_start(&wifi_tile, true, true, 0);
-    tiles.pack_start(&bt_tile, true, true, 0);
     tiles.pack_start(&sound_tile, true, true, 0);
+    tiles.pack_start(&bt_tile, true, true, 0);
     card.pack_start(&tiles, false, false, 0);
 
     // --- Section tabs -----------------------------------------------------
@@ -656,8 +774,8 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
         .add_class("warm-moon-control-tabs-box");
     let tab_specs = [
         (Section::Network, "network-wireless-symbolic", "Wi-Fi"),
-        (Section::Bluetooth, "bluetooth-symbolic", "Bluetooth"),
         (Section::Sound, "audio-volume-high-symbolic", "Sound"),
+        (Section::Bluetooth, "bluetooth-symbolic", "Bluetooth"),
     ];
     let mut tabs = Vec::with_capacity(3);
     for (section, icon_name, label) in tab_specs {
@@ -698,23 +816,20 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     stack.set_transition_duration(120);
     stack.set_hexpand(true);
     stack.set_vexpand(true);
-    stack.add_named(
-        &page(&wifi_status, &wifi_content),
-        Section::Network.name(),
-    );
-    stack.add_named(
-        &page(&bt_status, &bt_content),
-        Section::Bluetooth.name(),
-    );
-    stack.add_named(
-        &page(&sound_status, &sound_content),
-        Section::Sound.name(),
-    );
+    stack.add_named(&page(&wifi_status, &wifi_content), Section::Network.name());
+    stack.add_named(&page(&bt_status, &bt_content), Section::Bluetooth.name());
+    stack.add_named(&page(&sound_status, &sound_content), Section::Sound.name());
     card.pack_start(&stack, true, true, 0);
 
     let view = Rc::new(ControlView {
         window: window.clone(),
         shadow_window: shadow_window.clone(),
+        card: card.clone(),
+        shadow_area: shadow_area.clone(),
+        reveal: reveal.clone(),
+        radius,
+        closing: Cell::new(false),
+        animating: Cell::new(false),
         stack,
         tabs,
         tabs_box: tabs_box.clone(),
@@ -743,6 +858,14 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
 
     // Tile and tab handlers are attached once the view exists. They hold weak
     // references so the window does not keep itself alive through closures.
+    {
+        let weak = Rc::downgrade(&view);
+        close_button.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                request_close(&view);
+            }
+        });
+    }
     {
         let weak = Rc::downgrade(&view);
         view.wifi_tile.connect_clicked(move |_| {
@@ -788,17 +911,18 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
 
     {
         let weak = Rc::downgrade(&view);
-        view.tabs_box.connect_size_allocate(move |_area, _allocation| {
-            if let Some(view) = weak.upgrade() {
-                if let Some(rect) = selected_tab_rect(&view) {
-                    let changed = view.tab_flow.borrow_mut().sync(rect);
-                    if changed {
-                        update_tab_colors(&view);
-                        view.tabs_box.queue_draw();
+        view.tabs_box
+            .connect_size_allocate(move |_area, _allocation| {
+                if let Some(view) = weak.upgrade() {
+                    if let Some(rect) = selected_tab_rect(&view) {
+                        let changed = view.tab_flow.borrow_mut().sync(rect);
+                        if changed {
+                            update_tab_colors(&view);
+                            view.tabs_box.queue_draw();
+                        }
                     }
                 }
-            }
-        });
+            });
     }
     {
         let weak = Rc::downgrade(&view);
@@ -840,23 +964,31 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     }
     {
         let has_focus = has_focus.clone();
+        let weak = Rc::downgrade(&view);
         window.connect_focus_out_event(move |_, _| {
             if has_focus.get() {
-                close();
+                if let Some(view) = weak.upgrade() {
+                    request_close(&view);
+                }
             }
             glib::Propagation::Proceed
         });
     }
-    window.connect_key_press_event(move |_, event| {
-        if event.keyval() == gdk::keys::constants::Escape {
-            close();
-            glib::Propagation::Stop
-        } else {
-            glib::Propagation::Proceed
-        }
-    });
+    {
+        let weak = Rc::downgrade(&view);
+        window.connect_key_press_event(move |_, event| {
+            if event.keyval() == gdk::keys::constants::Escape {
+                if let Some(view) = weak.upgrade() {
+                    request_close(&view);
+                }
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
 
-    CONTROL.with(|slot| *slot.borrow_mut() = Some(view));
+    CONTROL.with(|slot| *slot.borrow_mut() = Some(view.clone()));
 
     // Map the shadow first and give it no input area, then map the panel on
     // top. Shape the panel to the rounded card so picom's background blur is
@@ -895,39 +1027,7 @@ fn open(anchor: &gtk::DrawingArea, pointing: gdk::Rectangle, section: Section) {
     }
     window.present();
 
-    {
-        let window = window.clone();
-        let card = card.clone();
-        let shadow_area = shadow_area.clone();
-        let reveal = reveal.clone();
-        card.clone().add_tick_callback(move |_widget, _clock| {
-            if !window.is_visible() {
-                return glib::ControlFlow::Break;
-            }
-            let now = Instant::now();
-            let reveal_now = reveal.borrow();
-            let t = reveal_now.progress(now);
-            let done = t >= 1.0;
-            fluid::set_card_progress(&card, t);
-            if let Some(panel_gdk) = window.window() {
-                if let Some(geometry) = fluid::overlay_geometry(
-                    &window,
-                    &card,
-                    radius,
-                    reveal_now.anchor_root_x(),
-                ) {
-                    reveal_now.apply_shape(&panel_gdk, geometry, now);
-                }
-            }
-            card.queue_draw();
-            shadow_area.queue_draw();
-            if done {
-                fluid::settle_card(&card);
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
-        });
-    }
+    start_reveal_ticker(&view);
 
     schedule_control_shadow_sync(
         &shadow_pending,
@@ -1144,7 +1244,9 @@ fn quick_tile(icon_name: &str, title: &str) -> (gtk::Button, gtk::Label) {
 
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let image = icon(icon_name, 20);
-    image.style_context().add_class("warm-moon-control-tile-icon");
+    image
+        .style_context()
+        .add_class("warm-moon-control-tile-icon");
     row.pack_start(&image, false, false, 0);
 
     let texts = gtk::Box::new(gtk::Orientation::Vertical, 1);
@@ -1273,9 +1375,7 @@ fn page(status: &gtk::Label, content: &gtk::Box) -> gtk::Box {
     scroll.set_overlay_scrolling(true);
     scroll.set_hexpand(true);
     scroll.set_vexpand(true);
-    scroll
-        .style_context()
-        .add_class("warm-moon-control-scroll");
+    scroll.style_context().add_class("warm-moon-control-scroll");
     content.set_margin_end(4);
     content.set_margin_bottom(2);
     scroll.add(content);
@@ -1791,13 +1891,11 @@ fn parse_audio_devices(text: &str, default_name: &str, skip_monitors: bool) -> V
     }
     flush(&mut name, &mut description, &mut devices);
     devices.sort_by(|a, b| {
-        b.selected
-            .cmp(&a.selected)
-            .then_with(|| {
-                a.description
-                    .to_lowercase()
-                    .cmp(&b.description.to_lowercase())
-            })
+        b.selected.cmp(&a.selected).then_with(|| {
+            a.description
+                .to_lowercase()
+                .cmp(&b.description.to_lowercase())
+        })
     });
     devices
 }
@@ -1964,7 +2062,9 @@ fn build_network_row(
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     content.set_hexpand(true);
     let signal_icon = icon(wifi_signal_icon(network.signal), 20);
-    signal_icon.style_context().add_class("warm-moon-control-icon");
+    signal_icon
+        .style_context()
+        .add_class("warm-moon-control-icon");
     if network.active {
         signal_icon.style_context().add_class("on");
     }
@@ -2165,12 +2265,8 @@ fn submit_wifi_password(view: &Rc<ControlView>, ssid: &str, entry: &gtk::Entry) 
     connect_wifi_password(view, ssid, &password);
 }
 
-fn wifi_action<F>(
-    view: &Rc<ControlView>,
-    message: String,
-    task: F,
-    success_message: String,
-) where
+fn wifi_action<F>(view: &Rc<ControlView>, message: String, task: F, success_message: String)
+where
     F: FnOnce() -> Result<String, String> + Send + 'static,
 {
     if view.busy.get() {
@@ -2259,7 +2355,11 @@ fn disconnect_wifi(
         return;
     }
     view.busy.set(true);
-    set_status(&view.wifi_status, &format!("Disconnecting from {ssid}…"), false);
+    set_status(
+        &view.wifi_status,
+        &format!("Disconnecting from {ssid}…"),
+        false,
+    );
     let weak = Rc::downgrade(view);
     let success_ssid = ssid.to_string();
     let interface = interface.map(str::to_string);
@@ -2448,7 +2548,9 @@ fn build_bt_row(view: &Rc<ControlView>, device: &BtDevice) -> gtk::ListBoxRow {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     content.set_hexpand(true);
     let device_icon = icon("bluetooth-symbolic", 20);
-    device_icon.style_context().add_class("warm-moon-control-icon");
+    device_icon
+        .style_context()
+        .add_class("warm-moon-control-icon");
     if device.connected {
         device_icon.style_context().add_class("on");
     }
@@ -2535,12 +2637,8 @@ fn build_bt_row(view: &Rc<ControlView>, device: &BtDevice) -> gtk::ListBoxRow {
     list_row
 }
 
-fn bt_action<F>(
-    view: &Rc<ControlView>,
-    message: String,
-    task: F,
-    success_message: String,
-) where
+fn bt_action<F>(view: &Rc<ControlView>, message: String, task: F, success_message: String)
+where
     F: FnOnce() -> Result<String, String> + Send + 'static,
 {
     if view.busy.get() {
@@ -2782,12 +2880,8 @@ fn refresh_sound(view: &Rc<ControlView>) {
     view.sound_content
         .pack_start(&output_heading, false, false, 0);
     if state.sinks.is_empty() {
-        view.sound_content.pack_start(
-            &empty_label("No audio outputs found."),
-            false,
-            false,
-            0,
-        );
+        view.sound_content
+            .pack_start(&empty_label("No audio outputs found."), false, false, 0);
     } else {
         let list = list_box();
         for device in &state.sinks {
@@ -2802,12 +2896,8 @@ fn refresh_sound(view: &Rc<ControlView>) {
     view.sound_content
         .pack_start(&input_heading, false, false, 0);
     if state.sources.is_empty() {
-        view.sound_content.pack_start(
-            &empty_label("No audio inputs found."),
-            false,
-            false,
-            0,
-        );
+        view.sound_content
+            .pack_start(&empty_label("No audio inputs found."), false, false, 0);
     } else {
         let list = list_box();
         for device in &state.sources {
@@ -2856,7 +2946,9 @@ fn build_audio_row(
         },
         20,
     );
-    device_icon.style_context().add_class("warm-moon-control-icon");
+    device_icon
+        .style_context()
+        .add_class("warm-moon-control-icon");
     if device.selected {
         device_icon.style_context().add_class("on");
     }

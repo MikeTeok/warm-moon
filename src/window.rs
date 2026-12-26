@@ -800,12 +800,27 @@ impl Dock {
         // The shadow window takes no input at all, so clicks in the shadow band
         // fall through to whatever is underneath (the dock has its own, tight
         // input shape).
+        {
+            // Also clear the input shape of the window manager's frame
+            // around the large transparent shadow canvas so it can never
+            // intercept clicks meant for windows underneath the dock.
+            let wm = wm.clone();
+            shadow_window.connect_map_event(move |_window, _event| {
+                if let Some(wm) = wm.as_ref() {
+                    wm.clear_frame_input_soon("Warm Moon shadow");
+                }
+                glib::Propagation::Proceed
+            });
+        }
         shadow_window.realize();
-        if let Some(gdk_window) = shadow_window.window() {
+        shadow_window.show_all();
+        for gdk_window in [shadow_window.window(), shadow_area.window()]
+            .into_iter()
+            .flatten()
+        {
             let empty = gtk::cairo::Region::create();
             gdk_window.input_shape_combine_region(&empty, 0, 0);
         }
-        shadow_window.show_all();
         window.show_all();
         if let Some(gdk_window) = window.window() {
             gdk_window.raise();

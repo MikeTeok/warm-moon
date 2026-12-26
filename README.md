@@ -60,28 +60,77 @@ no `theme_base` is set.
   in, the filled blob flows over as a stretched droplet, and the dot blooms
   back to size. The bar stays above ordinary windows but sits in the window
   manager's dock layer, so a fullscreen video covers it.
-- Status glyphs on the right of the bar, copied from the eww bar: bluetooth,
-  volume, wifi and power, in the same colours and sizes. Hovering tints a glyph
-  and slides logout and reboot out of the power button; the volume glyph swaps
-  to a muted icon when the default audio sink is muted.
-- A native **Control Center** opened from the Wi-Fi, Bluetooth and volume
+- Status glyphs on the right of the bar: wifi, volume, bluetooth and power,
+  in the same colours and sizes. Hovering any of the three Control Center
+  glyphs (wifi, volume or bluetooth) lights one shared rounded hover background
+  behind all three, like the taskbar tray; hovering a
+  glyph also tints it, and hovering the power button slides logout and reboot
+  out of it. The volume glyph swaps to a muted icon when the default audio sink
+  is muted.
+- A native **Control Center** opened from the Wi-Fi, volume and Bluetooth
   glyphs (and right-clicking the volume glyph), with no eww dependency. Quick
-  toggle tiles switch Wi-Fi, Bluetooth and mute; tabs open a Wi-Fi network list
+  toggle tiles switch Wi-Fi, mute and Bluetooth; tabs open a Wi-Fi network list
   (scan, connect to saved or new networks with an inline password field,
-  disconnect), a Bluetooth device list (scan, pair, connect, disconnect) and
-  sound controls (output volume slider, mute, default output and input device
-  selection). The panel matches the dock theme and the native calendar, and
-  closes on an outside click or Escape.
-- The bar can be either one full-width bar or three short bars (workspace dots,
-  clock and status glyphs), toggled live from the Bar page or with `bar_split`.
-  Each short bar is a separate rounded pill with its own shadow and clickable
-  input shape. Hovering the shutdown button expands the status pill leftwards as
-  logout and reboot slide out, so they appear inside the growing bar.
+  disconnect), sound controls (output volume slider, mute, default output and
+  input device selection) and a Bluetooth device list (scan, pair, connect,
+  disconnect). The panel matches the dock theme and the native calendar, opens
+  with a spring-driven liquid reveal and collapses through the same reversed
+  animation when dismissed, and closes on an outside click or Escape.
+- A native volume popup matching the eww `volume_popup` visual: a narrow
+  rounded vertical pill near the right edge of the screen (98% across, 43%
+  down), with the `#6e6e6e` trough, the theme's info colour (`#9ccfd8` by
+  default, the eww foam) filling upward with the volume, and the dark speaker
+  glyph over the bottom. It appears for three seconds whenever the default
+  audio sink's volume changes, refreshes live while a volume drag continues,
+  slides in from beyond the right edge with a spring bounce and glides back
+  out smoothly at a constant speed, and stays fully click-through without
+  taking focus. Volume changes are detected natively by reading `pactl
+  subscribe` in a worker thread and comparing against an in-memory previous
+  reading, not with eww's script or cache files.
+- A native **music bar** and expanding player panel modeled on eww's `music`
+  and `music_c` widgets, without eww's scripts or `zscroll`. Warm Moon reads
+  MPRIS state itself from `playerctl --follow` streams and a light position
+  sampler, and draws the previous, play/pause, stop and next controls plus the
+  scrolling `artist - title` label while a player is playing or paused;
+  stopping hides it again. In split mode the music bar is its own separate
+  short pill after the workspace pill (never merged into or overlapping it);
+  in a single full-width bar it sits after the workspace dots. Hovering a
+  control recolours it, and hovering the track area draws the same soft rounded
+  capsule as the date bar. Clicking the music bar expands it in place with the
+  same spring-driven liquid background and shadow as the calendar, revealing
+  rounded cover art (or a music-note placeholder when no local artwork is
+  available), the title, transport controls and a seekable progress scale —
+  click or drag the scale to seek. The pill is replaced by the expanding
+  surface so it reads as one body, and the row slides to stay centred in the
+  widening background before returning on collapse. The music panel and
+  calendar are mutually exclusive, and the panel closes on a second click, an
+  outside click or Escape.
+- The Bar page opens with a **Layout preset** dropdown: **Separated floating
+  bar** (separate rounded pills with the shipped 6 px edge gaps), **Single
+  floating bar** (one rounded bar inset from the edges) and **Single bar**
+  (one edge-to-edge bar with no corner radius or gaps). Individual split, height,
+  corner, shadow, gap and reserve controls live under **Advanced**.
+- The bar can be either one full-width bar or separated bars (workspace
+  dots, a separate music pill while a player is active, clock and status
+  glyphs), toggled live from the Bar page or with `bar_split`. Each bar is a
+  separate rounded pill with its own shadow and clickable input shape. Hovering
+  the shutdown button expands the status pill leftwards as logout and reboot
+  slide out, so they appear inside the growing bar.
 - A clock in the middle of the bar, showing the date and time in the same
   format, font and colour as the eww bar's clock (`date '+%d %b  %I:%M %p'`).
-  Clicking the clock opens Warm Moon's own calendar popover (native GTK, no
-  eww): it starts on the current month and day, can be navigated month by
-  month, and closes on an outside click.
+  Clicking the clock expands the date bar itself into Warm Moon's own calendar
+  panel (native GTK, no eww) inside the bar window: the date pill widens and
+  grows downward while the clock text stays at the top, the calendar starts on
+  the current month and day, can be navigated month by month, and collapses
+  through the same spring animation on clicking the date again, clicking
+  elsewhere, or Escape.
+- The date bar's calendar uses a spring-driven liquid expansion: the capsule
+  widens and drops into the full panel, with the bottom edge sagging and the
+  sides pinching as it moves, and the window shape follows the same outline;
+  the date bar reverses those same springs when collapsing. While open, the
+  panel's surface replaces its pill (and cuts its footprint out of a single
+  full-width bar's fill), so it expands and shrinks as one body instead of
+  showing two stacked translucent backgrounds.
 - Dock and bar sizes are settings, not constants. The dock's size is its icon
   size, so icons, padding and zoom follow it; the bar's height scales its
   workspace dots, status glyphs, clock text and the gaps between them, so the
