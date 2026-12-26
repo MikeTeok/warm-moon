@@ -1,12 +1,12 @@
 # Warm Moon
 
-A dock for the Linux desktop, written in Rust, on its way to becoming a full
-shell.
-
-Warm Moon began as a faithful reimplementation of Plank's behaviour. It still
-reads Plank's GSettings schema (`net.launchpad.plank.dock.settings`), its
-`.dockitem` files and its `dock.theme` files, so an existing Plank setup keeps
-working unchanged.
+A replacement for EWW and Plank in [My LinuxMint-XFCE-RosePine setup](https://github.com/MikeTeok/LinuxMint-XFCE-RosePine) , written in Rust, to resolve EWW and Plank's limitation:
+- EWW bar expansion on demand
+  as 12 Apr 2025 update in LinuxMint-XFCE-RosePine README, the expansion is glitchy and could not be resolved.
+- Picom cannot apply blur or shadow to Plank's dock
+  It would blur whole bottom of the screen rather than just the dock area
+- Theming limitation on Plank
+- Animation limitation on both EWW and Plank
 
 ## Build and run
 
@@ -15,17 +15,24 @@ cargo build --release
 ./target/release/warm-moon
 ```
 
-Or run the setup script:
+Or run the setup script as your normal user (it asks for `sudo` only when
+packages are missing):
 
 ```sh
 ./install.sh
 ```
 
-It checks for Linux/X11, GTK3 development files, cargo and GLib tools,
-warns if picom is missing, installs the Plank GSettings schema it needs under
-`~/.local/share/glib-2.0/schemas` (so Plank itself does not need to be
-installed), builds the release binary and installs it to `~/.local/bin/warm-moon`.
-Set `WARM_MOON_BIN_DIR` to install the binary elsewhere.
+On Debian/Ubuntu/Mint, Fedora, Arch and openSUSE it installs missing build and
+runtime packages (`pkg-config`, GTK3/GLib development files, `picom`, `pactl`,
+`playerctl`, NetworkManager, BlueZ, fonts, icons and `xfce4-session`), installs
+Rust through rustup if `cargo` is missing, installs the Plank GSettings schema
+under `~/.local/share/glib-2.0/schemas` (so Plank itself does not need to be
+installed), builds the release binary and installs it to
+`~/.local/bin/warm-moon`. Set `WARM_MOON_BIN_DIR` to install the binary
+elsewhere.
+
+Warm Moon still needs an X11 desktop session (and a Nerd Font for the bar
+icons); on a bare machine install a desktop or X11 window manager first.
 
 Right-click the dock background for its menu and **Settings**.
 
